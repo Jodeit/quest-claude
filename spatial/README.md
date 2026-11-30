@@ -69,6 +69,10 @@ outline their doors, windows and the units against them, each unit a link to its
 On the **Plan** tab each wall and unit links to its elevation, and opening a wall turns the 3D
 view to face it.
 
+The client report (`roomscan report`) carries the same drawings: a plan whose walls and units
+link to their sections, each unit's front elevation leading its section, and an elevation page
+for each wall with a photo or a unit in the report against it (units on it link to theirs).
+
 **Splat** shows a Gaussian splat of the room, trained on a free GPU from the scan's own frames
 ([`splat/`](splat/README.md)): built in with `--splat`, or added on the page from the notebook's
 `.ply` (shared with the team like an added scan).

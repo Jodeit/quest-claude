@@ -29,6 +29,10 @@ tfoot td{font-weight:600}
 .badge.ok{color:var(--ok)}.badge.warn{color:var(--warn)}.badge.mute{color:var(--mute)}
 .note{color:var(--mute);font-size:14px}
 .unit{break-inside:avoid-page}
+.elev{margin:8px 0 0}.elev svg{width:100%;height:auto;display:block;background:#f4efe6;max-height:70vh}
+svg.plan{width:100%;height:auto;max-height:80vh;display:block;background:#f4efe6;margin-top:8px}
+svg a{cursor:pointer}svg a:hover polygon{fill:#e6d6b4}
+section{position:relative}.up{position:absolute;top:36px;right:0;font-size:13px;color:var(--accent);text-decoration:none}
 @media (max-width:560px){th,td{padding:7px 5px;font-size:13px}}
 @media print{
  :root{--bg:#fff}
@@ -38,6 +42,7 @@ tfoot td{font-weight:600}
  section{break-before:page;border:0;padding:0}
  section.sum{break-before:auto}
  .hero{max-height:4in}tr,.stat{break-inside:avoid}
+ .elev svg{max-height:5in}svg.plan{max-height:8in}.up{display:none}
 }
 </style></head><body><main>
 $body

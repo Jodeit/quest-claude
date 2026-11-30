@@ -125,19 +125,19 @@ def _badge(row: dict, m: dict) -> str:
     return '<span class="badge mute">Scan estimate</span>'
 
 
-def _unit_html(o: dict, base: Path, names: dict, seed: dict, tape: dict) -> str:
+def _unit_html(o: dict, base: Path, names: dict, seed: dict, tape: dict, plan: bool = False) -> str:
+    from .report_elev import anchor, unit_elevation
+
     m = o.get("measurement") or {}
     title = unit_name(o, names)
     photos = o.get("photos") or []
     imgs = [u for u in (_img(base, p.get("path")) for p in photos) if u]
-    if not imgs:
-        f = _img(base, (o.get("front") or {}).get("image"))
-        imgs = [f] if f else []
-    out = [f'<section class="unit"><h2>{esc(title)}</h2>']
+    out = [f'<section class="unit" id="{anchor(o["key"])}"><h2>{esc(title)}</h2>'
+           + ('<a class="up" href="#plan">↑ Plan</a>' if plan else "")]
+    # The front elevation leads: to scale with its sizes, shelves and openings; then the close-up photos.
+    out.append(unit_elevation(dict(o, _title=title), _img(base, (o.get("front") or {}).get("image")), tape.get(o["key"])))
     if imgs:
-        out.append(f'<img class="hero" alt="{esc(title)}" src="{imgs[0]}">')
-        if len(imgs) > 1:
-            out.append('<div class="thumbs">' + "".join(f'<img alt="" src="{u}">' for u in imgs[1:4]) + "</div>")
+        out.append('<div class="thumbs">' + "".join(f'<img alt="{esc(title)}" src="{u}">' for u in imgs[:4]) + "</div>")
     out.append('<h3>Scan vs tape</h3><table><thead><tr><th>Dimension</th><th class="n">Scan</th>'
                '<th class="n">Tape</th><th class="n">Delta</th><th>Status</th></tr></thead><tbody>')
     for r in measure_rows(o, tape.get(o["key"])):
@@ -243,11 +243,36 @@ def build_report(twin_path: Path, out: Path, tape_path: Path | None = None) -> d
               "Where we have taken a tape measure to a unit, both numbers are listed with the difference.</p>"
             + (f'<p class="note">{n_conf} unit(s) still need a tape check before ordering.</p>' if n_conf else "")
             + "</section>"]
-    body += [_unit_html(o, base, names, seed, tape) for o in units if _is_storage(o) or tape.get(o["key"])]
+    from .report_elev import plan_svg, wall_elevation, wall_items
+
+    shown = [o for o in units if _is_storage(o) or tape.get(o["key"])]
+    titled = [dict(o, _title=unit_name(o, names)) for o in units]
+    linked = {o["key"] for o in shown}
+    walls = t.get("walls") or []
+    # A wall gets an elevation page when it has a photo or a unit in the report stands against it.
+    wall_pages = [k for k, w in enumerate(walls) if isinstance(w, dict) and (
+        w.get("elevation") or any(it.get("key") in linked for it in wall_items(t, k, titled)))]
+    plan = plan_svg(t, titled, set(wall_pages), linked)
+    if plan:
+        body.append('<section class="plan" id="plan"><h2>Plan</h2><p class="note">From above. Tap a wall or a unit '
+                    "for its elevation.</p>" + plan + "</section>")
+    units_html = [_unit_html(o, base, names, seed, tape, plan=bool(plan)) for o in shown]
+    walls_html = []
+    for k in wall_pages:
+        w = walls[k]
+        label = (names.get(w.get("key")) or w.get("name"))
+        head = esc(w.get("key", f"Wall W{k + 1}")) + (f" · {esc(label)}" if label else "")
+        walls_html.append(f'<section class="wall" id="wall-w{k + 1}"><h2>{head}</h2>'
+                          + ('<a class="up" href="#plan">↑ Plan</a>' if plan else "")
+                          + f'<p class="note">{fmt_in(float(w.get("length", 0)) * M_TO_IN)} wide × '
+                            f'{fmt_in(float(w.get("height", 0)) * M_TO_IN)} high, seen from inside the room.</p>'
+                          + wall_elevation(t, k, _img(base, w.get("elevation")), titled, linked) + "</section>")
+    body += units_html + walls_html
     page = Template((Path(__file__).parent / "report_page.html").read_text())
     out = Path(out)
     out.write_text(page.safe_substitute(title=esc(f"{name} report · {BRAND}"), body="".join(body)))
-    return {"report": str(out), "units": len(body) - 2, "bytes": out.stat().st_size, "warnings": warnings}
+    return {"report": str(out), "units": len(units_html), "walls": len(walls_html), "plan": bool(plan),
+            "bytes": out.stat().st_size, "warnings": warnings}
 
 
 def _is_storage(o: dict) -> bool:

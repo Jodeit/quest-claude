@@ -1758,8 +1758,9 @@ function elevFigure(kind, i) {
       g.append(svgEl("rect", { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: it.kind === "spot" ? "rgba(255,255,255,0.01)" : "none",
         style: `stroke:${colour}`, "stroke-width": 2, "stroke-dasharray": it.kind === "spot" ? "6 4" : "", "vector-effect": "non-scaling-stroke" }));
       const txt = it.kind === "spot" ? it.label : `${it.label} ${fine(it.w)} × ${fine(it.h)}`, ls = fs * 0.8;
-      g.append(svgEl("rect", { x: x0, y: y0, width: txt.length * ls * 0.56 + ls * 0.5, height: ls * 1.35, style: `fill:${colour}` }));
-      const lab = svgEl("text", { x: x0 + ls * 0.25, y: y0 + ls * 0.7, "font-size": ls, "dominant-baseline": "middle", style: "fill:#fff;font-family:var(--body);font-weight:600" });
+      const lw = txt.length * ls * 0.56 + ls * 0.5, lx = Math.max(0, Math.min(x0, W - lw));  // the label stays inside the drawing
+      g.append(svgEl("rect", { x: lx, y: y0, width: lw, height: ls * 1.35, style: `fill:${colour}` }));
+      const lab = svgEl("text", { x: lx + ls * 0.25, y: y0 + ls * 0.7, "font-size": ls, "dominant-baseline": "middle", style: "fill:#fff;font-family:var(--body);font-weight:600" });
       lab.textContent = txt;
       g.append(lab);
       if (it.kind === "spot") {
@@ -1866,7 +1867,10 @@ function planView(p) {
     g.append(mk("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: "transparent", "stroke-width": 0.4 }));
     g.append(mk("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: fg, "stroke-width": 0.08, "stroke-linecap": "square" }));
     const mx = (w.a[0] + w.b[0]) / 2 + w.normal[0] * -0.32, mz = (w.a[1] + w.b[1]) / 2 + w.normal[1] * -0.32;
-    const t = mk("text", { x: mx, y: mz, "font-size": 0.17, "text-anchor": "middle", fill: accent, "font-family": "IBM Plex Mono, monospace", "text-decoration": "underline" });
+    let ang = Math.atan2(w.b[1] - w.a[1], w.b[0] - w.a[0]) * 180 / Math.PI;
+    ang = ang > 90 ? ang - 180 : ang < -90 ? ang + 180 : ang;  // along the wall, never upside down
+    const t = mk("text", { x: mx, y: mz, "font-size": 0.17, "text-anchor": "middle", "dominant-baseline": "middle", fill: accent, "font-family": "IBM Plex Mono, monospace",
+      "text-decoration": "underline", transform: `rotate(${ang.toFixed(1)} ${mx} ${mz})` });
     t.textContent = `${w.key.replace(/^Wall\s*/, "")} ${fine(w.length)}`;
     const tt = mk("title", {}); tt.textContent = `Open ${wallLabel(k)}'s elevation`;
     g.append(t, tt);

@@ -112,3 +112,23 @@ def test_app_measurements_shape_and_location_products(tmp_path):
     from roomscan.report import app_tape
     t = app_tape({"confirmed": {"3 Storage|width": 1.0}, "4 Chair": {"width": 10, "depth": 0}})
     assert abs(t["3 Storage"]["width"] - 39.37) < 0.01 and t["4 Chair"] == {"width": 10}
+
+
+def test_report_plan_links_to_elevations(tmp_path):
+    """Walls and units placed: a plan whose walls and units link to their elevation sections."""
+    def edit(t):
+        t["walls"] = [dict(key="Wall W1", a=[0, 0], b=[3, 0], y0=0, height=2.5, length=3, normal=[0, 1], elevation=None),
+                      dict(key="Wall W2", a=[3, 0], b=[3, 4], y0=0, height=2.5, length=4, normal=[-1, 0], elevation=None)]
+        for o, c in zip(t["objects"], ([1, 1, 0.2], [1.5, 1, 2.5], [2.0, 0.4, 3.0])):
+            o.update(center=c, axis=[1, 0])
+        t["objects"][0]["front"] = dict(image="img/spots/1.jpg", width=0.76, height=2.0, depth=0.35, shelves=[0.5, 1.0, 1.5],
+                                        openings_top_first=[0.5] * 4)
+    r, h = _report(tmp_path, edit)
+    assert r["plan"] and r["units"] == 2 and r["walls"] == 1  # W1 has a unit against it; W2 neither a photo nor a unit
+    assert 'id="plan"' in h and 'href="#wall-w1"' in h and 'href="#wall-w2"' not in h
+    assert 'href="#u-1-storage"' in h and 'id="u-1-storage"' in h and 'id="wall-w1"' in h
+    assert 'href="#u-3-chair"' not in h  # no section for the chair, so no link
+    assert h.count('<figure class="elev">') == 3  # two units and one wall
+    assert "1: ≈" in h and "4: ≈" in h  # the shelved unit's openings
+    assert "Drawn from the scan&#x27;s box" in h  # the unit with no front
+    assert re.search(r'id="wall-w1".*href="#u-1-storage"', h, re.S)  # the wall links the unit against it
