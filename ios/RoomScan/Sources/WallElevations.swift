@@ -113,13 +113,29 @@ enum WallElevations {
         }
     }
 
+    /// How much a frame counts where it sees a point. On a real scan, near-equal weights averaged several
+    /// slightly misregistered frames into double images and let the four blurriest frames of the scan
+    /// paint a whole wall; so the best frame for each spot wins by a wide margin: head-on, away from
+    /// its edges (where seams would show), sharp, and close.
+    static func blendWeight(facing: Float, edge: Float, dist: Float, sharpness: Float) -> Float {
+        var s = facing * edge * sharpness
+        s = s * s; s = s * s; s = s * s; s = s * s  // to the 16th power
+        let d2 = dist * dist
+        return s / (d2 * d2)
+    }
+
     /// Makes elevations/<W#>.jpg and elevations.json in `dir` (replacing what was there) and
     /// returns what it made. Slow-ish (a second or so a wall): call it off the main thread.
     static func render(_ room: CapturedRoom, frames: [(Keyframe, URL)], to dir: URL) -> [Elevation] {
         guard !frames.isEmpty else { return [] }
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let views = frames.map { View($0.0, url: $0.1) }
+        // Each frame's sharpness against the scan's middle one, so blending can favour sharp frames.
+        let sharp = frames.compactMap { $0.0.sharpness }.sorted()
+        let median = sharp.isEmpty ? 0 : sharp[sharp.count / 2]
+        let views = frames.map { k, url in
+            View(k, url: url, sharpness: median > 0 ? Swift.min(2, Swift.max(0.25, (k.sharpness ?? median) / median)) : 1)
+        }
         let occluders = Occluders(room)
         var made: [Elevation] = []
         for (i, wall) in room.walls.enumerated() {
@@ -215,10 +231,7 @@ enum WallElevations {
                     let facing = simd_dot(toCam / dist, up)
                     guard facing > 0.15, !occluders.blocked(bm.view.position, p, skip: -1) else { continue }
                     let edge = Swift.min(1, Swift.min(Swift.min(px.0, bm.w - px.0), Swift.min(px.1, bm.h - px.1)) / (0.12 * bm.w))
-                    var weight = facing * edge
-                    weight = weight * weight
-                    weight = weight * weight
-                    weight = weight * weight / (dist * dist)
+                    let weight = blendWeight(facing: facing, edge: edge, dist: dist, sharpness: bm.view.sharpness)
                     guard weight > 0 else { continue }
                     rgb += bm.sample(px.0, px.1) * weight
                     total += weight
@@ -255,18 +268,46 @@ enum WallElevations {
         let flipped = side < 0
         let f = WallFrame(wall, flipped: flipped)
 
-        // The frames that see this wall best: from the room side, looking at it, covering most of it.
-        let spots: [(Float, Float)] = [(0.5, 0.5), (0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)]
-        let probes = spots.map { f.world(u: $0.0 * f.width, v: $0.1 * f.height) }
-        var scored: [(View, Float)] = []
+        // The frames to paint it with: what each frame can really see of the wall (in view, facing it,
+        // no other wall in the way) on a 25 cm grid, then the frames that add the most not yet covered
+        // first, favouring head-on and sharp ones, then the best of the rest. Picking by score alone
+        // took frames from a closet that saw this wall only through the closet's wall, which painting
+        // then rejects, and left a third of a wall white.
+        let step: Float = 0.25
+        var samples: [SIMD3<Float>] = []
+        for a in 0..<Swift.max(1, Int(f.width / step)) {
+            for b in 0..<Swift.max(1, Int(f.height / step)) {
+                samples.append(f.world(u: (Float(a) + 0.5) * step, v: (Float(b) + 0.5) * step))
+            }
+        }
+        var candidates: [(view: View, sees: Set<Int>, quality: Float)] = []
         for v in views {
             guard simd_dot(v.position - c, f.normal) > 0.2 else { continue }
-            let look = simd_dot(v.forward, -f.normal)
-            guard look > 0.3 else { continue }
-            let seen = probes.filter { v.project($0) != nil }.count
-            if seen > 0 { scored.append((v, Float(seen) * look)) }
+            var sees = Set<Int>()
+            for (k, p) in samples.enumerated() {
+                guard v.project(p) != nil else { continue }
+                let toCam = v.position - p, dist = simd_length(toCam)
+                guard simd_dot(toCam / dist, f.normal) > 0.15, !occluders.blocked(v.position, p, skip: index) else { continue }
+                sees.insert(k)
+            }
+            if !sees.isEmpty { candidates.append((v, sees, Swift.max(0.05, simd_dot(v.forward, -f.normal)) * v.sharpness)) }
         }
-        let chosen = scored.sorted { $0.1 > $1.1 }.prefix(framesPerWall).compactMap { Bitmap($0.0) }
+        var picked: [View] = []
+        var covered = Set<Int>()
+        while picked.count < framesPerWall, !candidates.isEmpty {
+            var best = 0, bestGain: Float = -1
+            for (k, cand) in candidates.enumerated() {
+                let gain = Float(cand.sees.subtracting(covered).count) * cand.quality
+                if gain > bestGain { bestGain = gain; best = k }
+            }
+            guard bestGain > 0 else { break }
+            let cand = candidates.remove(at: best)
+            picked.append(cand.view)
+            covered.formUnion(cand.sees)
+        }
+        candidates.sort { Float($0.sees.count) * $0.quality > Float($1.sees.count) * $1.quality }
+        picked += candidates.prefix(framesPerWall - picked.count).map(\.view)
+        let chosen = picked.compactMap { Bitmap($0) }
         guard !chosen.isEmpty else { return nil }
 
         // Storage, appliances and the like standing against the wall: look at their front face rather
@@ -307,11 +348,7 @@ enum WallElevations {
                     guard facing > 0.15, !occluders.blocked(bm.view.position, p, skip: index) else { continue }
                     // Prefer head-on, close, and away from the frame's edges (where seams would show).
                     let edge = Swift.min(1, Swift.min(Swift.min(x, bm.w - x), Swift.min(y, bm.h - y)) / (0.12 * bm.w))
-                    // To the 8th power: the best frame for each spot wins, so there are fewer double images.
-                    var weight = facing * edge
-                    weight = weight * weight
-                    weight = weight * weight
-                    weight = weight * weight / (dist * dist)
+                    let weight = blendWeight(facing: facing, edge: edge, dist: dist, sharpness: bm.view.sharpness)
                     guard weight > 0 else { continue }
                     rgb += bm.sample(x, y) * weight
                     total += weight
@@ -323,7 +360,9 @@ enum WallElevations {
                     out[o + 1] = UInt8(Swift.min(255, color.y))
                     out[o + 2] = UInt8(Swift.min(255, color.z))
                 } else {
-                    out[o] = 236; out[o + 1] = 236; out[o + 2] = 236  // no frame saw this part
+                    // No frame saw this part: hatched, so it reads as not photographed rather than as a white wall.
+                    let shade: UInt8 = ((i + j) / 6) % 2 == 0 ? 222 : 240
+                    out[o] = shade; out[o + 1] = shade; out[o + 2] = shade
                 }
             }
         }
@@ -347,9 +386,12 @@ enum WallElevations {
         let forward: SIMD3<Float>
         let fx, fy, cx, cy: Float
         let width, height: Float
+        /// Sharpness against the scan's median frame (0.25...2; 1 when unknown).
+        let sharpness: Float
 
-        init(_ k: Keyframe, url: URL) {
+        init(_ k: Keyframe, url: URL, sharpness: Float = 1) {
             self.url = url
+            self.sharpness = sharpness
             let pose = k.pose
             inverse = pose.inverse
             position = simd_make_float3(pose.columns.3)

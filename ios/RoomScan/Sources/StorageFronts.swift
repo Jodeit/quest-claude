@@ -87,10 +87,7 @@ extension WallElevations {
                     let facing = simd_dot(toCam / dist, normal)
                     guard facing > 0.3, !occluders.blocked(bm.view.position, p, skip: -1) else { continue }
                     let edge = Swift.min(1, Swift.min(Swift.min(px.0, bm.w - px.0), Swift.min(px.1, bm.h - px.1)) / (0.12 * bm.w))
-                    var weight = facing * edge
-                    weight = weight * weight
-                    weight = weight * weight
-                    weight = weight * weight / (dist * dist)
+                    let weight = blendWeight(facing: facing, edge: edge, dist: dist, sharpness: bm.view.sharpness)
                     guard weight > 0 else { continue }
                     rgb += bm.sample(px.0, px.1) * weight
                     total += weight

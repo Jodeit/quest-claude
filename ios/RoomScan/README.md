@@ -51,7 +51,11 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   and objects on or against it outlined, labelled as on the plan. Flat things on the wall are true to
   scale; anything standing out from it (cabinet fronts, furniture) is smeared a little, and parts no
   frame saw are gray. Frames are kept in the scan's `frames/` folder (10–20 MB a scan), so the
-  elevations can be redrawn (**More → Rebuild elevations**). A frame only paints a spot if no other
+  elevations can be redrawn (**More → Rebuild elevations**). Each wall is painted from up to 30
+  frames picked for what they really see of it (no other wall in the way), the ones adding the most
+  not yet covered first; at each spot the best frame wins by a wide margin (head-on, sharp, close,
+  away from its edges) rather than several being averaged, which on a real closet scan had doubled
+  shelving and let the scan's blurriest frames paint a whole wall. Parts no frame saw are hatched. A frame only paints a spot if no other
   wall stands in the way (doors, windows and openings excepted), and where storage or an appliance
   stands against the wall, its front face is used instead of the wall behind it. Tuned against a
   real two-space scan with a numpy copy of the method; with closet shelving that removed most of the
@@ -83,7 +87,8 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   3D** exports it as USDZ, which any iPhone, iPad or Mac opens, in AR too.
 - **Coverage while scanning:** a map in the corner, turned so the way the phone points is up, colours
   each wall red to green by how much of it the kept frames have seen (30 cm cells, seen from the
-  room side, fairly head-on, within 5 m: what the elevations need), with an overall percentage and a
+  room side, fairly head-on, within 5 m, with no other wall in the way: what the elevations need; a
+  closet's walls seen only through the closet's wall don't count), with an overall percentage and a
   hint like *Point at the red wall to your left (62%)*. **Done** asks first if a wall is under 70%:
   on the first real scan, walls around 70% already had clear gray gaps.
 - **Frame checks and the floor:** nearly black frames (a covered lens) are left out, and so is any

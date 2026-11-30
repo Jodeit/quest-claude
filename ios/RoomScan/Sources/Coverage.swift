@@ -43,6 +43,10 @@ enum Coverage {
         var heading = SIMD2(-camera.columns.2.x, -camera.columns.2.z)
         heading = simd_length(heading) > 1e-4 ? simd_normalize(heading) : SIMD2(0, -1)
 
+        // A frame only counts where no other wall stands between it and the patch: on a real scan the
+        // room's frames "saw" a closet's walls through the closet's wall, the map called them covered,
+        // and nobody was told to go in, so their elevations came out with holes.
+        let occluders = WallElevations.Occluders(room)
         var walls: [CoverageSnapshot.Wall] = []
         var gaps: [CoverageSnapshot.Gap] = []
         for (i, w) in room.walls.enumerated() where w.dimensions.x > 0.3 && w.dimensions.y > 0.3 {
@@ -66,7 +70,9 @@ enum Coverage {
             for a in 0..<nu {
                 for b in 0..<nv {
                     let p = f.world(u: (Float(a) + 0.5) * du, v: (Float(b) + 0.5) * dv)
-                    if near.contains(where: { $0.sees(p, normal: f.normal) }) { covered += 1; continue }
+                    if near.contains(where: { $0.sees(p, normal: f.normal) && !occluders.blocked($0.position, p, skip: i) }) {
+                        covered += 1; continue
+                    }
                     let u0 = Float(a) * du, u1 = u0 + du, v0 = Float(b) * dv, v1 = v0 + dv
                     gaps.append(.init(a: f.world(u: u0, v: v0) + lift, b: f.world(u: u1, v: v0) + lift,
                                       c: f.world(u: u1, v: v1) + lift, d: f.world(u: u0, v: v1) + lift))
@@ -77,7 +83,7 @@ enum Coverage {
                                fraction: Float(covered) / Float(nu * nv)))
         }
 
-        let floor = floorCells(room: room, cams: cams, around: camPos)
+        let floor = floorCells(room: room, cams: cams, around: camPos, occluders: occluders)
         gaps += floor.gaps
 
         let total = walls.reduce(Float(0)) { $0 + $1.length }
@@ -154,7 +160,7 @@ enum Coverage {
             walls.append(.init(id: i, a: SIMD2(left.x, left.z), b: SIMD2(right.x, right.z), length: f.width,
                                fraction: counted > 0 ? Float(covered) / Float(counted) : 1))
         }
-        let floor = floorCells(room: room, cams: frames.map(Cam.init), around: camPos)
+        let floor = floorCells(room: room, cams: frames.map(Cam.init), around: camPos, occluders: WallElevations.Occluders(room))
         gaps += floor.gaps
         let total = walls.reduce(Float(0)) { $0 + $1.length }
         let overall = total > 0 ? walls.reduce(Float(0)) { $0 + $1.fraction * $1.length } / total : 0
@@ -179,7 +185,7 @@ enum Coverage {
     /// 30 cm floor cells within `floorReach` of the phone (inside RoomPlan's floor outline, or the
     /// walls' box when there is none), each covered once a kept frame saw it from above; and the
     /// covered share, nil when there are no cells.
-    private static func floorCells(room: CapturedRoom, cams: [Cam], around camPos: SIMD3<Float>)
+    private static func floorCells(room: CapturedRoom, cams: [Cam], around camPos: SIMD3<Float>, occluders: WallElevations.Occluders)
         -> (gaps: [CoverageSnapshot.Gap], fraction: Float?) {
         guard !room.walls.isEmpty else { return ([], nil) }
         let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
@@ -230,7 +236,7 @@ enum Coverage {
                 guard simd_distance(mid, SIMD2(camPos.x, camPos.z)) < floorReach, inside(mid) else { continue }
                 let p = SIMD3(mid.x, floorY, mid.y)
                 total += 1
-                if near.contains(where: { $0.sees(p, normal: up) }) { covered += 1; continue }
+                if near.contains(where: { $0.sees(p, normal: up) && !occluders.blocked($0.position, p, skip: -1) }) { covered += 1; continue }
                 let y = floorY + 0.01  // a hair above the floor, so it's drawn over it
                 gaps.append(.init(a: SIMD3(x0, y, z0), b: SIMD3(x0 + cell, y, z0),
                                   c: SIMD3(x0 + cell, y, z0 + cell), d: SIMD3(x0, y, z0 + cell)))
