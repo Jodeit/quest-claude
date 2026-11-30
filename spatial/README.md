@@ -63,6 +63,12 @@ roomscan twin Scans.zip out/        # the app's More -> Share scan bundle, zippe
 roomscan twin Scans.zip out/ --splat room.ply   # with a Gaussian splat trained from it (splat/)
 ```
 
+**Elevations** shows every wall and every cabinet or storage unit straight on, to scale, with its
+sizes (tape readings replace the estimates), shelf lines and each opening's clear height; walls
+outline their doors, windows and the units against them, each unit a link to its own elevation.
+On the **Plan** tab each wall and unit links to its elevation, and opening a wall turns the 3D
+view to face it.
+
 **Splat** shows a Gaussian splat of the room, trained on a free GPU from the scan's own frames
 ([`splat/`](splat/README.md)): built in with `--splat`, or added on the page from the notebook's
 `.ply` (shared with the team like an added scan).

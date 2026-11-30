@@ -67,8 +67,6 @@ enum FloorPlanPDF {
                                kCGPDFContextAuthor as String: "Graceful Spaces"]
         let pager = Pager(room: name)
         return UIGraphicsPDFRenderer(bounds: page, format: format).pdfData { pdf in
-            begin(pdf, pager, page)
-            drawPlan(plan, units: units, name: name, date: date, page: page, ctx: pdf.cgContext)
             let photoFiles = photos.map { $0.1 }
             func photosOf(_ subject: Plan.Subject) -> [(Int, URL)] {
                 plan.pins.indices.filter { plan.pins[$0].subject == subject && $0 < photoFiles.count }.map { ($0, photoFiles[$0]) }
@@ -84,6 +82,12 @@ enum FloorPlanPDF {
                 guard hasFront || hasProducts || hasPhotos || names[key] != nil || o.category == .storage else { continue }
                 spotIndexes.append(i)
             }
+            let wallPages = Set(elevations.map { $0.0.wall }.filter { $0 < room.walls.count })
+            // The plan links each wall to its elevation page and each spot to its page (front elevation).
+            begin(pdf, pager, page)
+            pdf.addDestination(withName: Link.plan, at: .zero)
+            drawPlan(plan, units: units, name: name, date: date, page: page, ctx: pdf.cgContext,
+                     links: PlanLinks(pdf: pdf, spots: Set(spotIndexes), walls: wallPages))
             // The summary page: totals, then each spot and other location with its products.
             var summary: [SpotSummary] = []
             var seen: [String] = []
@@ -113,13 +117,13 @@ enum FloorPlanPDF {
                 let here: [ProductLine] = products.filter { $0.location == key }
                 drawSpot(key: key, label: shown(key, names), size: o.dimensions, front: front, products: here,
                          photos: photosOf(.item(i)), units: units, name: name, measured: measured, page: page,
-                         pdf: pdf, pager: pager)
+                         pdf: pdf, pager: pager, link: Link.spot(i))
             }
             for (e, url) in elevations.sorted(by: { $0.0.wall < $1.0.wall }) where e.wall < room.walls.count {
                 let key = "Wall W\(e.wall + 1)"
                 drawElevation(e, image: url, room: room, units: units, name: name, names: names,
                               products: products.filter { $0.location == key }, photos: photosOf(.wall(e.wall)),
-                              page: page, pdf: pdf, pager: pager)
+                              page: page, pdf: pdf, pager: pager, spotPages: Set(spotIndexes))
             }
             drawList(plan, units: units, name: name, page: page, pdf: pdf, pager: pager, fronts: fronts.map { $0.0 },
                      measured: measured)
@@ -151,6 +155,27 @@ enum FloorPlanPDF {
         text("\(pager.number)", at: CGPoint(x: page.width - margin, y: y), size: 8, color: faint, anchor: .right)
     }
 
+    /// Named places in the document that the plan links to.
+    private enum Link {
+        static let plan = "plan"
+        static func spot(_ i: Int) -> String { "spot-\(i + 1)" }
+        static func wall(_ k: Int) -> String { "wall-\(k + 1)" }
+    }
+
+    /// What the plan page can link to: the spots and walls that have pages.
+    private struct PlanLinks {
+        let pdf: UIGraphicsPDFRendererContext
+        let spots: Set<Int>
+        let walls: Set<Int>
+    }
+
+    /// "‹ Plan" at the top right of a page, back to the plan.
+    private static func backToPlan(_ pdf: UIGraphicsPDFRendererContext, page: CGRect) {
+        let at = CGPoint(x: page.width - margin, y: margin)
+        text("‹ PLAN", at: at, size: 8, weight: .semibold, color: gold, anchor: .topRight)
+        pdf.setDestinationWithName(Link.plan, for: CGRect(x: at.x - 60, y: at.y - 6, width: 66, height: 22))
+    }
+
     /// A big figure over a small gold label.
     private static func stat(_ label: String, _ value: String, in r: CGRect) {
         text(value, at: CGPoint(x: r.minX, y: r.minY), size: 20, anchor: .topLeft, serif: true)
@@ -176,7 +201,7 @@ enum FloorPlanPDF {
     }
 
     private static func drawPlan(_ plan: Plan, units: Units, name: String, date: Date,
-                                 page: CGRect, ctx: CGContext) {
+                                 page: CGRect, ctx: CGContext, links: PlanLinks? = nil) {
         // Title block.
         text(name, at: CGPoint(x: margin, y: margin), size: 20, anchor: .topLeft, serif: true)
         line(ctx, CGPoint(x: margin, y: margin + 44), CGPoint(x: margin + 40, y: margin + 44), width: 1.5,
@@ -273,6 +298,30 @@ enum FloorPlanPDF {
             text(units.length(wall.length), at: (da + db) * 0.5 + n * 7, size: 8.5, weight: .medium,
                  angle: angle)
             text("W\(i + 1)", at: tagAt, size: 6, color: faint, angle: angle)
+        }
+
+        // Links: each spot with a page (its footprint), each wall with an elevation (squares along it,
+        // so a slanted wall's link doesn't cover the room). Spots last, so they win where they overlap.
+        if let links {
+            for (i, wall) in plan.walls.enumerated() where links.walls.contains(i) {
+                let a = pt(wall.a), b = pt(wall.b), n = cg(wall.out)
+                let steps = Swift.max(1, Int(hypot(b.x - a.x, b.y - a.y) / 14))
+                for k in 0...steps {
+                    let p = a + (b - a) * (CGFloat(k) / CGFloat(steps)) + n * 6  // a little outside, over the dimension line
+                    links.pdf.setDestinationWithName(Link.wall(i), for: CGRect(x: p.x - 10, y: p.y - 10, width: 20, height: 20))
+                }
+            }
+            for (i, item) in plan.items.enumerated() where links.spots.contains(i) {
+                let ps = item.corners.map(pt)
+                let xs = ps.map(\.x), ys = ps.map(\.y)
+                if let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() {
+                    links.pdf.setDestinationWithName(Link.spot(i), for: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0).insetBy(dx: -3, dy: -3))
+                }
+            }
+            if !links.walls.isEmpty || !links.spots.isEmpty {
+                text("Tap a wall for its elevation, a spot for its front", at: CGPoint(x: page.width - margin, y: margin + 4),
+                     size: 8, color: gold, anchor: .topRight)
+            }
         }
 
         // Photo pins: where each photo was taken, with a wedge the way it faced.
@@ -609,8 +658,10 @@ enum FloorPlanPDF {
     private static func drawSpot(key: String, label: String, size: SIMD3<Float>, front: (StorageFront, URL)?,
                                  products: [ProductLine], photos: [(Int, URL)], units: Units, name: String,
                                  measured: ScanMeasurements, page: CGRect, pdf: UIGraphicsPDFRendererContext,
-                                 pager: Pager) {
+                                 pager: Pager, link: String? = nil) {
         begin(pdf, pager, page)
+        if let link { pdf.addDestination(withName: link, at: .zero) }
+        backToPlan(pdf, page: page)
         let ctx = pdf.cgContext
         let accent = UIColor(red: 0.85, green: 0.1, blue: 0.35, alpha: 1)
         let green = UIColor(red: 0.1, green: 0.5, blue: 0.25, alpha: 1)
@@ -632,6 +683,7 @@ enum FloorPlanPDF {
             let s = Swift.min(left.width / CGFloat(f.width), left.height / CGFloat(f.height))
             let r = CGRect(x: left.minX, y: left.minY, width: CGFloat(f.width) * s, height: CGFloat(f.height) * s)
             image.draw(in: r)
+            text("FRONT ELEVATION", at: CGPoint(x: r.minX, y: r.minY - 10), size: 7, weight: .semibold, color: gold, anchor: .left)
             ctx.setStrokeColor(ink.cgColor)
             ctx.setLineWidth(1)
             ctx.stroke(r)
@@ -666,11 +718,33 @@ enum FloorPlanPDF {
             let hx = r.minX - 14
             line(ctx, CGPoint(x: hx, y: r.minY), CGPoint(x: hx, y: r.maxY), width: 0.6, color: ink)
             text(units.ftIn(f.height), at: CGPoint(x: hx - 9, y: r.midY), size: 9, weight: .medium, angle: -.pi / 2)
-        } else if !photos.isEmpty {
-            photoGrid(photos, in: left, columns: photos.count > 2 ? 2 : 1)
         } else {
-            text("No photo of this spot: take one with Photo next time, or see the wall pages.",
-                 at: CGPoint(x: left.minX, y: left.minY + 10), size: 9, color: faint, anchor: .left)
+            // No straight-on photo of its front: its elevation drawn from the scan's box, to scale,
+            // then its photos under it.
+            let drawing = CGRect(x: left.minX, y: left.minY, width: left.width, height: photos.isEmpty ? left.height * 0.6 : left.height * 0.45)
+            let s = Swift.min(drawing.width / CGFloat(Swift.max(size.x, 0.05)), (drawing.height - 30) / CGFloat(Swift.max(size.y, 0.05)))
+            let r = CGRect(x: drawing.minX, y: drawing.minY, width: CGFloat(size.x) * s, height: CGFloat(size.y) * s)
+            ctx.setFillColor(paper.cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(ink.cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.stroke(r)
+            let wy = r.maxY + 14
+            line(ctx, CGPoint(x: r.minX, y: wy), CGPoint(x: r.maxX, y: wy), width: 0.6, color: ink)
+            for x in [r.minX, r.maxX] { line(ctx, CGPoint(x: x - 3, y: wy + 3), CGPoint(x: x + 3, y: wy - 3), width: 0.9, color: ink) }
+            text(units.ftIn(size.x), at: CGPoint(x: r.midX, y: wy + 9), size: 9, weight: .medium)
+            let hx = r.minX - 14
+            line(ctx, CGPoint(x: hx, y: r.minY), CGPoint(x: hx, y: r.maxY), width: 0.6, color: ink)
+            for y in [r.minY, r.maxY] { line(ctx, CGPoint(x: hx - 3, y: y + 3), CGPoint(x: hx + 3, y: y - 3), width: 0.9, color: ink) }
+            text(units.ftIn(size.y), at: CGPoint(x: hx - 9, y: r.midY), size: 9, weight: .medium, angle: -.pi / 2)
+            text("FRONT ELEVATION", at: CGPoint(x: r.minX + 6, y: r.minY + 6), size: 7, weight: .semibold, color: gold, anchor: .topLeft)
+            textBox("Drawn from the scan's box: nobody faced its front straight on, so no shelves were found. "
+                    + "Depth \(units.ftIn(size.z)).", in: CGRect(x: r.minX, y: wy + 20, width: left.width, height: 24), size: 8, color: faint)
+            if !photos.isEmpty {
+                let top = wy + 48
+                photoGrid(photos, in: CGRect(x: left.minX, y: top, width: left.width, height: left.maxY - top),
+                          columns: photos.count > 2 ? 2 : 1)
+            }
         }
 
         // Right: the Scan / Tape table. Scan is the estimate; Tape is a box to fill in (or the entered value).
@@ -793,13 +867,15 @@ enum FloorPlanPDF {
     private static func drawElevation(_ e: Elevation, image url: URL, room: CapturedRoom, units: Units,
                                       name: String, names: [String: String], products: [ProductLine] = [],
                                       photos: [(Int, URL)] = [], page: CGRect, pdf: UIGraphicsPDFRendererContext,
-                                      pager: Pager) {
+                                      pager: Pager, spotPages: Set<Int> = []) {
         guard let image = UIImage(contentsOfFile: url.path) else { return }
         let wall = room.walls[e.wall]
         let f = WallFrame(wall, flipped: e.flipped)
         // Every page is the document's own size: UIKit lays pages out for the renderer's bounds, so a
         // page of another size gets cut off.
         begin(pdf, pager, page)
+        pdf.addDestination(withName: Link.wall(e.wall), at: .zero)
+        backToPlan(pdf, page: page)
         let ctx = pdf.cgContext
         text("\(name): \(shown("Wall W\(e.wall + 1)", names).replacingOccurrences(of: "W\(e.wall + 1) ", with: "Wall W\(e.wall + 1) · "))", at: CGPoint(x: margin, y: margin), size: 16,
              anchor: .topLeft, serif: true)
@@ -883,8 +959,9 @@ enum FloorPlanPDF {
             guard let near = depths.min(), near < 0.4, near > -0.3,
                   let u0 = us.min(), let u1 = us.max(), u1 > 0, u0 < f.width else { continue }
             let v0 = c.y - o.dimensions.y / 2 - f.bottom
-            outline(box(u0: u0, u1: u1, v0: v0, v1: v0 + o.dimensions.y), faint,
-                    shown("\(i + 1) \(Plan.label(o.category))", names), dashed: true)
+            let rect = box(u0: u0, u1: u1, v0: v0, v1: v0 + o.dimensions.y)
+            outline(rect, faint, shown("\(i + 1) \(Plan.label(o.category))", names), dashed: true)
+            if spotPages.contains(i), rect.width > 1, rect.height > 1 { pdf.setDestinationWithName(Link.spot(i), for: rect) }
         }
 
         // Width under, height to the left.
@@ -996,7 +1073,7 @@ enum FloorPlanPDF {
 
     // MARK: drawing helpers
 
-    private enum Anchor { case center, left, topLeft, right }
+    private enum Anchor { case center, left, topLeft, topRight, right }
 
     /// Georgia stands in for the brand serif in headings; everything else is the system sans.
     private static func font(_ size: CGFloat, _ weight: UIFont.Weight, serif: Bool) -> UIFont {
@@ -1020,6 +1097,7 @@ enum FloorPlanPDF {
         case .left: origin = CGPoint(x: 0, y: -sz.height / 2)
         case .right: origin = CGPoint(x: -sz.width, y: -sz.height / 2)
         case .topLeft: origin = .zero
+        case .topRight: origin = CGPoint(x: -sz.width, y: 0)
         }
         ctx.saveGState()
         ctx.translateBy(x: p.x, y: p.y)

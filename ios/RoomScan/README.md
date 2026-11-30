@@ -31,6 +31,10 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   wall with its elevation, photos and products; then the product list, every measurement, and all
   the photos. Feet and inches
   when the phone's region is the US. Tap **Plan** to preview it; its share button mails or AirDrops it.
+  The plan page links: tap a wall to jump to its elevation page, or a numbered spot to its page,
+  which leads with the unit's front elevation (the front photo to scale with its shelves, or, when
+  nobody faced it straight on, drawn to scale from the scan's box). Each of those pages has **‹ Plan**
+  back, and a wall's elevation links each unit outlined on it to that unit's page.
 - **Photos:** the **Photo** button on the scan screen takes a picture from the scanning camera without
   stopping the scan. Each one keeps where the phone stood and which way it faced, so the plan shows it
   as a numbered pin with a wedge in that direction, names what it faced (the nearest object straight

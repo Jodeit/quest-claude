@@ -182,6 +182,7 @@ input.tape { width: 92px; font-family: var(--mono); }
     <div class="tabs" role="tablist">
       <button role="tab" id="t-spots" aria-selected="true">Spots</button>
       <button role="tab" id="t-plan" aria-selected="false">Plan</button>
+      <button role="tab" id="t-elev" aria-selected="false">Elevations</button>
       <button role="tab" id="t-measures" aria-selected="false">Measurements</button>
       <button role="tab" id="t-check" aria-selected="false">To confirm</button>
       <button role="tab" id="t-about" aria-selected="false">How it's made</button>
@@ -1428,10 +1429,11 @@ async function who(id) {
 const stamp = () => ({ by: team.me || null, at: new Date().toISOString() });
 
 // ---------- the panel ----------
-for (const t of ["spots", "plan", "measures", "check", "about"]) $("t-" + t).onclick = () => selectTab(t);
-function selectTab(t) { tab = t; for (const x of ["spots", "plan", "measures", "check", "about"]) $("t-" + x).setAttribute("aria-selected", String(x === t)); render(); }
+const TABS = ["spots", "plan", "elev", "measures", "check", "about"];
+for (const t of TABS) $("t-" + t).onclick = () => { if (t === "elev" && tab === "elev") wallSel = null; selectTab(t); };
+function selectTab(t) { tab = t; for (const x of TABS) $("t-" + x).setAttribute("aria-selected", String(x === t)); render(); }
 function openSpot(i) {
-  selected = i; selectTab("spots");
+  selected = i; wallSel = null; selectTab("spots");
   if (touring) { clearDims(); faceToward(new THREE.Vector3(...twin.objects[i].center)); } else focusSpot(i);
 }
 
@@ -1501,12 +1503,13 @@ const busyTape = () => { const a = document.activeElement; return (a?.classList?
 $("panel").addEventListener("focusout", () => setTimeout(() => { if (deferred && !busyTape()) render(); }, 0));
 function render() {
   const p = $("panel");
-  const view = tab + "|" + selected;
+  const view = tab + "|" + selected + "|" + wallSel;
   // Don't rebuild the table under a box being typed in; catch up once it loses focus.
   if (view === lastView && busyTape()) { deferred = true; return; }
   deferred = false; lastView = view; p.replaceChildren();
   if (tab === "spots") selected == null ? spotList(p) : spotPage(p, selected);
   else if (tab === "plan") planView(p);
+  else if (tab === "elev") wallSel == null ? elevList(p) : wallPage(p, wallSel);
   else if (tab === "measures") measuresView(p);
   else if (tab === "check") checkView(p);
   else aboutView(p);
@@ -1555,27 +1558,15 @@ function spotPage(p, i) {
   p.append(el("h2", { style: "margin-top:10px", text: spotTitle(o) }),
     done === total ? el("span", { class: "badge ok", text: "✓ Confirmed with tape" }) : el("span", { class: "badge", text: `${done} of ${total} taped` }));
 
-  // The photo leads: what the unit looks like from the front, with shelf edges drawn on it.
-  const lead = o.photos?.[0];
-  if (lead?.path && !o.front?.image) {
-    p.append(el("div", { class: "front" }, el("img", { src: R(lead.path), alt: `${spotTitle(o)}, from the scan` })));
-  } else if (o.front?.image) {
-    const box = el("div", { class: "front" });
-    box.append(el("img", { src: R(lead?.path || o.front.image), alt: `Front of ${spotTitle(o)}, from the scan` }));
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", `0 0 ${o.front.width} ${o.front.height}`); svg.setAttribute("preserveAspectRatio", "none");
-    o.front.shelves.forEach((h, k) => {
-      const l = document.createElementNS(svg.namespaceURI, "line");
-      const y = o.front.height - h, sure = !o.front.confirmed || o.front.confirmed[k];
-      Object.entries({ x1: 0, x2: o.front.width, y1: y, y2: y, stroke: "#ffb000", "stroke-width": 0.012 }).forEach(([a, v]) => l.setAttribute(a, v));
-      if (!sure) l.setAttribute("stroke-dasharray", "0.04 0.03");
-      svg.append(l);
-    });
-    if (!lead?.path) box.append(svg);  // shelf lines are drawn on the scan's own front photo, not on a different crop
-    p.append(box);
-    const more = (o.photos || []).slice(1).filter((x) => x.path);
-    if (more.length) { const g = el("div", { class: "photos", style: "margin-top:6px" }); for (const x of more) g.append(el("a", { href: R(x.path), target: "_blank" }, el("img", { src: R(x.path), alt: `${spotTitle(o)}, another view` }))); p.append(g); }
-  } else p.append(el("div", { class: "empty", style: "margin-top:8px" }, el("b", { text: "No front photo for this one." }), el("span", { text: " The scan didn't face it squarely. Measure it with the Measure tool, or tape it below." })));
+  // The front elevation leads: to scale, with its sizes and shelves (the front photo behind it, or the
+  // scan's box when nobody faced it), then the close-up photos.
+  p.append(elevFigure("spot", i));
+  const pics0 = (o.photos || []).filter((x) => x.path);
+  if (pics0.length) { const g = el("div", { class: "photos", style: "margin-top:8px" }); for (const x of pics0) g.append(el("a", { href: R(x.path), target: "_blank" }, el("img", { src: R(x.path), alt: `${spotTitle(o)}, from the scan` }))); p.append(g); }
+  // The walls it stands against, for their elevations.
+  const against = twin.walls.map((w, k) => k).filter((k) => onWallItems(k).some((it) => it.spot === i));
+  if (against.length) p.append(el("div", { class: "row", style: "margin-top:6px;flex-wrap:wrap" }, el("span", { class: "muted small", text: "Against" }),
+    ...against.map((k) => el("button", { class: "small", text: wallLabel(k) + " →", onclick: () => openWall(k) }))));
 
   const ms = o.measurement;
   if (ms?.confirm_with_tape) p.append(el("p", { class: "note", style: "margin:10px 0 0" }, el("span", { class: "badge", text: "Confirm with tape" }), el("span", { class: "small", text: ms.reason ? " " + ms.reason : "" })));
@@ -1705,8 +1696,160 @@ function checkView(p) {
   p.append(room);
 }
 
+// ---------- elevations: each wall and each unit seen straight on, to scale ----------
+// A wall: its projected photo, with the doors, windows and units on or against it outlined (units link
+// to their own elevation). A unit: its front photo (where shelves were found) or, with none, its
+// box from the scan, with shelf lines and each opening's clear height. Sizes as on the spot pages.
+const SVGNS2 = "http://www.w3.org/2000/svg";
+const svgEl = (tag, a = {}) => { const n = document.createElementNS(SVGNS2, tag); for (const [k, v] of Object.entries(a)) n.setAttribute(k, v); return n; };
+const wallLabel = (k) => { const w = twin.walls[k], n = team.spots[slug(w.key)]?.name || w.name; return n ? `${w.key} · ${n}` : w.key; };
+// Where a wall's doors, windows and units sit along it: u from its left end (as seen from the room), v up from its foot.
+function onWallItems(k) {
+  const w = twin.walls[k], ax = (w.b[0] - w.a[0]) / w.length, az = (w.b[1] - w.a[1]) / w.length, out = [];
+  for (const [j, o] of (twin.openings || []).entries()) {
+    const dx = o.center[0] - w.a[0], dz = o.center[2] - w.a[1];
+    if (Math.abs(dx * w.normal[0] + dz * w.normal[1]) > 0.3) continue;
+    const u = dx * ax + dz * az; if (u < -0.1 || u > w.length + 0.1) continue;
+    const v = o.center[1] - w.y0, kind = o.kind || "opening";
+    out.push({ kind, label: `${kind[0].toUpperCase() + kind.slice(1)} ${j + 1}`, u0: u - o.width / 2, u1: u + o.width / 2, v0: v - o.height / 2, v1: v + o.height / 2, w: o.width, h: o.height });
+  }
+  twin.objects.forEach((o, i) => {
+    const x = [o.axis[0], o.axis[1]], z = [-o.axis[1], o.axis[0]], hw = o.size[0] / 2, hd = o.size[2] / 2;
+    const us = [], ds = [];
+    for (const [s, t] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const px = o.center[0] + x[0] * hw * s + z[0] * hd * t - w.a[0], pz = o.center[2] + x[1] * hw * s + z[1] * hd * t - w.a[1];
+      us.push(px * ax + pz * az); ds.push(px * w.normal[0] + pz * w.normal[1]);
+    }
+    const near = Math.min(...ds), u0 = Math.min(...us), u1 = Math.max(...us);
+    if (near > 0.4 || near < -0.3 || u1 <= 0 || u0 >= w.length) return;
+    const v0 = o.center[1] - o.size[1] / 2 - w.y0;
+    out.push({ kind: "spot", spot: i, label: spotTitle(o), u0, u1, v0, v1: v0 + o.size[1] });
+  });
+  return out;
+}
+// The drawing: an SVG in metres with dimension lines, the photo behind when there is one.
+function elevFigure(kind, i) {
+  const isWall = kind === "wall";
+  const o = isWall ? null : twin.objects[i], w = isWall ? twin.walls[i] : null, fr = o?.front;
+  const W = isWall ? w.length : (fr?.width || o.size[0]), H = isWall ? w.height : (fr?.height || o.size[1]);
+  const conf = isWall ? {} : confirmedOf(o);
+  const big = Math.max(W, H), fs = big * 0.034, pad = big * 0.13;
+  const svg = svgEl("svg", { viewBox: `${-pad} ${-fs * 1.2} ${W + pad * 1.25} ${H + pad + fs * 1.2}`, role: "img",
+    "aria-label": isWall ? `Elevation of ${wallLabel(i)}: ${fine(W)} wide, ${fine(H)} high` : `Front elevation of ${spotTitle(o)}: ${fine(W)} wide, ${fine(H)} high` });
+  svg.style.cssText = "width:100%;height:auto;display:block;background:var(--bg);border-radius:8px";
+  const img = isWall ? w.elevation : fr?.image;
+  if (img) svg.append(svgEl("image", { href: R(img), x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none" }));
+  else svg.append(svgEl("rect", { x: 0, y: 0, width: W, height: H, style: "fill:var(--surface)" }));
+  svg.append(svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "none", style: "stroke:var(--fg)", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }));
+  const text = (x, y, t, a = {}) => { const n = svgEl("text", { x, y, "font-size": fs, "text-anchor": "middle", "dominant-baseline": "middle", style: "fill:var(--fg);font-family:var(--mono)", ...a }); n.textContent = t; svg.append(n); return n; };
+  const line = (x1, y1, x2, y2, style = "stroke:var(--fg)", width = 1) => svg.append(svgEl("line", { x1, y1, x2, y2, style, "stroke-width": width, "vector-effect": "non-scaling-stroke" }));
+  // Width under, height to the left, with ticks; a tape reading replaces the estimate (✓).
+  const dy = H + pad * 0.45, dx = -pad * 0.45, t = fs * 0.35;
+  line(0, dy, W, dy); line(-t, dy + t, t, dy - t); line(W - t, dy + t, W + t, dy - t);
+  text(W / 2, dy + fs * 0.95, conf.width ? "✓ " + fine(conf.width) : (isWall ? "" : "≈ ") + fine(W));
+  line(dx, 0, dx, H); line(dx - t, t, dx + t, -t); line(dx - t, H + t, dx + t, H - t);
+  text(dx - fs * 0.9, H / 2, conf.height ? "✓ " + fine(conf.height) : (isWall ? "" : "≈ ") + fine(H), { transform: `rotate(-90 ${dx - fs * 0.9} ${H / 2})` });
+  if (isWall) {
+    for (const it of onWallItems(i)) {
+      const x0 = Math.max(0, it.u0), x1 = Math.min(W, it.u1), y0 = H - Math.min(H, it.v1), y1 = H - Math.max(0, it.v0);
+      if (x1 - x0 < 0.02 || y1 - y0 < 0.02) continue;
+      const colour = it.kind === "door" ? "#a0602a" : it.kind === "window" ? "#2f6fbf" : "var(--accent)";
+      const g = svgEl("g");
+      g.append(svgEl("rect", { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: it.kind === "spot" ? "rgba(255,255,255,0.01)" : "none",
+        style: `stroke:${colour}`, "stroke-width": 2, "stroke-dasharray": it.kind === "spot" ? "6 4" : "", "vector-effect": "non-scaling-stroke" }));
+      const txt = it.kind === "spot" ? it.label : `${it.label} ${fine(it.w)} × ${fine(it.h)}`, ls = fs * 0.8;
+      g.append(svgEl("rect", { x: x0, y: y0, width: txt.length * ls * 0.56 + ls * 0.5, height: ls * 1.35, style: `fill:${colour}` }));
+      const lab = svgEl("text", { x: x0 + ls * 0.25, y: y0 + ls * 0.7, "font-size": ls, "dominant-baseline": "middle", style: "fill:#fff;font-family:var(--body);font-weight:600" });
+      lab.textContent = txt;
+      g.append(lab);
+      if (it.kind === "spot") {
+        g.style.cursor = "pointer"; g.setAttribute("role", "link"); g.setAttribute("tabindex", "0");
+        g.setAttribute("aria-label", `Open ${it.label}'s elevation`);
+        const go = () => openSpot(it.spot);
+        g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+        const tt = svgEl("title"); tt.textContent = `Open ${it.label}`; g.append(tt);
+      }
+      svg.append(g);
+    }
+  } else if (fr?.shelves?.length) {
+    fr.shelves.forEach((h, k) => {
+      const sure = !fr.confirmed || fr.confirmed[k];
+      svg.append(svgEl("line", { x1: 0, x2: W, y1: H - h, y2: H - h, style: "stroke:#ffb000", "stroke-width": 2.5, "stroke-dasharray": sure ? "" : "7 5", "vector-effect": "non-scaling-stroke" }));
+    });
+    const edges = [0, ...fr.shelves, fr.height], opens = [];
+    for (let k = 1; k < edges.length; k++) if (edges[k] - edges[k - 1] > 0.05) opens.push([edges[k - 1], edges[k]]);
+    opens.reverse().forEach(([b, top], k) => {
+      const f = `opening ${k + 1}`, v = conf[f] ? "✓ " + fine(conf[f]) : "≈ " + fine(top - b);
+      const size = Math.min(fs * 0.85, (top - b) * 0.6), label = `${k + 1}: ${v}`;  // fits inside its opening, however low
+      const tw = label.length * size * 0.62, x1 = W - size * 0.4, y = H - (b + top) / 2;
+      svg.append(svgEl("rect", { x: x1 - tw - size * 0.25, y: y - size * 0.62, width: tw + size * 0.5, height: size * 1.24, rx: size * 0.3, fill: "#ffb000" }));
+      text(x1, y, label, { "text-anchor": "end", "font-size": size, style: "fill:#1c1300;font-family:var(--mono);font-weight:600" });
+    });
+  }
+  const cap = isWall ? (w.elevation ? "Photo projected onto the wall, seen from inside the room: flat things are to scale; anything standing out from it looks stretched. Tap a dashed unit for its own elevation." : "No photo of this wall: drawn from the scan.")
+    : (fr?.image ? `Front photo at its real size; shelf edges in yellow (dashed: not confirmed by the depth scan). Depth ${conf.depth ? "✓ " + fine(conf.depth) : "≈ " + fine(o.size[2])}.`
+      : `Drawn from the scan's box: no straight-on photo of its front, so no shelves. Depth ${conf.depth ? "✓ " + fine(conf.depth) : "≈ " + fine(o.size[2])}.`);
+  return el("figure", { style: "margin:8px 0 0" }, svg, el("figcaption", { class: "muted small", style: "margin-top:4px", text: cap }));
+}
+let wallSel = null;
+// Open a wall's elevation: the panel shows it, and the 3D view turns to face the wall from inside.
+function openWall(k) {
+  wallSel = k; selected = null; selectTab("elev");
+  if (touring) return;
+  if (walking) $("m-walk").click();
+  const w = twin.walls[k], mid = new THREE.Vector3((w.a[0] + w.b[0]) / 2, w.y0 + w.height / 2, (w.a[1] + w.b[1]) / 2);
+  const n = new THREE.Vector3(w.normal[0], 0, w.normal[1]).normalize();
+  const fit = Math.max(w.length, w.height * camera.aspect) / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / camera.aspect;
+  const eye = mid.clone().addScaledVector(n, Math.max(1.2, fit * 1.15));
+  clearDims();
+  flight = { from: camera.position.clone(), to: eye, tFrom: controls.target.clone(), tTo: mid, t0: performance.now(), near: Math.max(0.03, eye.distanceTo(mid) - 0.6) };
+}
+function elevList(p) {
+  p.append(el("h2", { text: "Elevations" }), el("p", { class: "muted small", text: "Each wall and each unit seen straight on, to scale. They link from the Plan too." }));
+  const units = twin.objects.map((o, i) => i).filter((i) => isUnit(twin.objects[i]));
+  if (units.length) {
+    p.append(el("h3", { text: "Cabinets and storage" }));
+    const l = el("div", { class: "list" });
+    for (const i of units) {
+      const o = twin.objects[i];
+      l.append(el("button", { class: "spot", onclick: () => openSpot(i) }, el("span", { class: "k", text: spotTitle(o) }),
+        el("span", { class: "v", text: `${fine(o.front?.width || o.size[0])} w × ${fine(o.front?.height || o.size[1])} h${o.front ? ` · ${o.front.shelves.length} shelf edges` : " · drawn"}` })));
+    }
+    p.append(l);
+  }
+  p.append(el("h3", { text: "Walls" }));
+  const l = el("div", { class: "list" });
+  twin.walls.forEach((w, k) => l.append(el("button", { class: "spot", onclick: () => openWall(k) }, el("span", { class: "k", text: wallLabel(k) }),
+    el("span", { class: "v", text: `${fine(w.length)} w × ${fine(w.height)} h${w.elevation ? "" : " · no photo"}` }))));
+  p.append(l);
+}
+function wallPage(p, k) {
+  const w = twin.walls[k];
+  p.append(el("div", { class: "row" },
+    el("button", { class: "small", text: "← All elevations", onclick: () => { wallSel = null; render(); } }),
+    el("button", { class: "small", text: "Plan", onclick: () => { wallSel = null; selectTab("plan"); } })));
+  p.append(el("h2", { style: "margin-top:10px", text: wallLabel(k) }),
+    el("p", { class: "muted small", text: `${fine(w.length)} wide × ${fine(w.height)} high, seen from inside the room` }));
+  p.append(elevFigure("wall", k));
+  const items = onWallItems(k);
+  if (items.length) {
+    p.append(el("h3", { text: "On this wall" }));
+    const l = el("div", { class: "list" });
+    for (const it of items) {
+      if (it.kind === "spot") l.append(el("button", { class: "spot", onclick: () => openSpot(it.spot) }, el("span", { class: "k", text: it.label }), el("span", { class: "v", text: "elevation →" })));
+      else l.append(el("div", { class: "spot" }, el("span", { class: "k", text: it.label }), el("span", { class: "v", text: `${fine(it.w)} × ${fine(it.h)}, ${fine(Math.max(0, it.v0))} off the floor` })));
+    }
+    p.append(l);
+  }
+  const prods = team.products.filter((x) => x.spot === w.key);
+  if (prods.length) {
+    p.append(el("h3", { text: "Products on this wall" }));
+    for (const x of prods) p.append(el("div", { class: "row" }, el("span", { class: "num", text: `${Number(x.qty) || 1} ×` }), el("span", { text: String(x.product || "") })));
+  }
+}
+
 function planView(p) {
-  p.append(el("h2", { text: "Plan" }), el("p", { class: "muted small", text: "From above. Tap a spot to open it." }));
+  p.append(el("h2", { text: "Plan" }), el("p", { class: "muted small", text: "From above. Tap a wall or a unit for its elevation." }));
   const pts = twin.walls.flatMap((w) => [w.a, w.b]);
   const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
   const x0 = Math.min(...xs) - 0.6, x1 = Math.max(...xs) + 0.6, z0 = Math.min(...zs) - 0.6, z1 = Math.max(...zs) + 0.6;
@@ -1717,12 +1860,20 @@ function planView(p) {
   const fg = getComputedStyle(document.documentElement).getPropertyValue("--fg").trim();
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
   if (twin.floor?.polygon?.length > 2) svg.append(mk("polygon", { points: twin.floor.polygon.map((q) => q.join(",")).join(" "), style: "fill: var(--surface)" }));
-  for (const w of twin.walls) {
-    svg.append(mk("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: fg, "stroke-width": 0.08, "stroke-linecap": "square" }));
+  twin.walls.forEach((w, k) => {
+    // Each wall a link to its elevation: a wide invisible line to tap, the wall, and its number and length outside it.
+    const g = mk("g", { role: "link", tabindex: "0", "aria-label": `${wallLabel(k)}, ${fine(w.length)}: open its elevation`, style: "cursor:pointer" });
+    g.append(mk("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: "transparent", "stroke-width": 0.4 }));
+    g.append(mk("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: fg, "stroke-width": 0.08, "stroke-linecap": "square" }));
     const mx = (w.a[0] + w.b[0]) / 2 + w.normal[0] * -0.32, mz = (w.a[1] + w.b[1]) / 2 + w.normal[1] * -0.32;
-    const t = mk("text", { x: mx, y: mz, "font-size": 0.17, "text-anchor": "middle", fill: fg, "font-family": "IBM Plex Mono, monospace" });
-    t.textContent = fine(w.length); svg.append(t);
-  }
+    const t = mk("text", { x: mx, y: mz, "font-size": 0.17, "text-anchor": "middle", fill: accent, "font-family": "IBM Plex Mono, monospace", "text-decoration": "underline" });
+    t.textContent = `${w.key.replace(/^Wall\s*/, "")} ${fine(w.length)}`;
+    const tt = mk("title", {}); tt.textContent = `Open ${wallLabel(k)}'s elevation`;
+    g.append(t, tt);
+    const go = () => openWall(k);
+    g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    svg.append(g);
+  });
   for (const [i, o] of twin.objects.entries()) {
     const ax = [o.axis[0], o.axis[1]], az = [-o.axis[1], o.axis[0]];
     const hw = o.size[0] / 2, hd = o.size[2] / 2, c = [o.center[0], o.center[2]];
@@ -1730,6 +1881,8 @@ function planView(p) {
     const poly = mk("polygon", { points: [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)].map((q) => q.join(",")).join(" "),
       fill: i === selected ? accent : "transparent", "fill-opacity": 0.25, stroke: accent, "stroke-width": 0.025, style: "cursor:pointer" });
     poly.addEventListener("click", () => openSpot(i));
+    poly.setAttribute("role", "link"); poly.setAttribute("tabindex", "0"); poly.setAttribute("aria-label", `${spotTitle(o)}: open its elevation`);
+    poly.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openSpot(i); } });
     const t = mk("text", { x: c[0], y: c[1], "font-size": 0.15, "text-anchor": "middle", "dominant-baseline": "middle", fill: fg, style: "pointer-events:none" });
     t.textContent = spotTitle(o); svg.append(poly, t);
   }
