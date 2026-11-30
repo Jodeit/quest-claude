@@ -760,7 +760,9 @@ def write_textured_mesh(out: Path, P, F, choice, frames: list, room: "Room", wid
 
 
 def build_twin(bundle: Path, out: Path, cell: float = 0.025, textured: bool = True, only: str | None = None,
-               node_px: int = 1024) -> dict:
+               node_px: int = 1024, splat: Path | None = None) -> dict:
+    """`splat`: a Gaussian splat .ply trained from the scan (spatial/splat/), shown in the page's
+    Splat view."""
     bundle, out = Path(bundle), Path(out)
     if bundle.suffix == ".zip":
         import tempfile
@@ -985,9 +987,13 @@ def build_twin(bundle: Path, out: Path, cell: float = 0.025, textured: bool = Tr
         floor_y=room.floor_y, ceiling_y=room.ceiling_y, centre=room.centre.tolist(),
         bounds=[room.lo.tolist(), room.hi.tolist()],
         walls=walls, openings=holes, objects=objects, floor=floor_out, photos=photo_out, mesh=mesh_out,
-        nodes=nodes_out,
+        nodes=nodes_out, splat=None,
         seed=dict(names=names, products=products, measured=measured), processing=report,
     )
+    if splat:
+        from .splat_web import write_web_splat
+
+        twin["splat"] = write_web_splat(splat, out / "splat.b64.txt")
     (out / "twin.json").write_text(json.dumps(twin, separators=(",", ":"), default=float))
     page = (Path(__file__).with_name("twin_page.html")).read_text()
     name = str(twin["name"]).replace("<", "").replace("&", "and")

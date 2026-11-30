@@ -60,7 +60,12 @@ Tunnel, Tailscale Funnel) and pass `--public-url https://…` so `build_ifc` ret
 
 ```bash
 roomscan twin Scans.zip out/        # the app's More -> Share scan bundle, zipped or unzipped
+roomscan twin Scans.zip out/ --splat room.ply   # with a Gaussian splat trained from it (splat/)
 ```
+
+**Splat** shows a Gaussian splat of the room, trained on a free GPU from the scan's own frames
+([`splat/`](splat/README.md)): built in with `--splat`, or added on the page from the notebook's
+`.ply` (shared with the team like an added scan).
 
 makes `out/index.html` and what it loads: the room as a photo-real LiDAR mesh (when the scan has a
 photo-real pass) and as a dollhouse of photo walls, its spots with the shelves found and their

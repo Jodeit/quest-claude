@@ -168,6 +168,8 @@ input.tape { width: 92px; font-family: var(--mono); }
       <button id="m-doll" aria-pressed="false">Dollhouse</button>
       <button id="m-walk" aria-pressed="false">Walk</button>
       <button id="m-tour" aria-pressed="false" hidden title="Stand where the scan was taken and look around">Tour</button>
+      <button id="m-splat" aria-pressed="false" title="Add a Gaussian splat trained from this scan (the .ply from spatial/splat's notebook)">Splat</button>
+      <input id="splat-file" type="file" accept=".ply,.txt" hidden>
     <button id="m-measure" aria-pressed="false">Measure</button>
     </div>
   </header>
@@ -316,7 +318,7 @@ controls.addEventListener("start", () => { if (camera.near !== 0.03) { camera.ne
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 1.6));
 
 const real = new THREE.Group(), doll = new THREE.Group(), boxes = new THREE.Group();
-let ceiling = null;
+let ceiling = null, splat = null;
 scene.add(real, doll, boxes);
 
 const loader = new THREE.TextureLoader();
@@ -454,9 +456,12 @@ const photoTags = twin.photos.map((p) => {
 let mode = twin.mesh ? "real" : "doll", walking = false, measuring = false, touring = false;
 function setMode(m) {
   mode = m;
-  // The dollhouse's photo walls and floor stay on under the mesh: they fill its holes.
-  real.visible = m === "real" && !!twin.mesh; doll.visible = true;
+  // The dollhouse's photo walls and floor stay on under the mesh: they fill its holes. The splat
+  // stands alone: it has its own walls and floor.
+  real.visible = m === "real" && !!twin.mesh; doll.visible = m !== "splat";
+  if (splat) splat.visible = m === "splat";
   $("m-real").setAttribute("aria-pressed", String(m === "real")); $("m-doll").setAttribute("aria-pressed", String(m === "doll"));
+  $("m-splat").setAttribute("aria-pressed", String(m === "splat"));
 }
 $("m-real").onclick = () => { if (touring) endTour(); setMode("real"); };
 $("m-doll").onclick = () => { if (touring) endTour(); setMode("doll"); };
@@ -548,7 +553,10 @@ $("m-measure").onclick = () => {
   $("m-measure").setAttribute("aria-pressed", String(measuring));
   hint(measuring ? "Measuring: tap the first point. It snaps to wall and shelf-unit edges and corners; sizes read to the half inch." : undefined);
 };
-function surfaces() { return [...(real.visible ? real.children : []), ...(doll.visible ? doll.children : [])].filter((o) => o.visible); }
+function surfaces() {
+  if (mode === "splat") return doll.children;  // splats can't be hit: measure on the photo walls and floor underneath
+  return [...(real.visible ? real.children : []), ...(doll.visible ? doll.children : [])].filter((o) => o.visible);
+}
 function aim(e) {
   const r = renderer.domElement.getBoundingClientRect();
   ray.far = Infinity;
@@ -916,7 +924,7 @@ async function startTour(opts = {}) {
   tour.pos.copy(nodePos(want)); tour.pitch = -0.05; tour.vy = tour.vp = 0; tour.fov = 70;
   for (const b of ["m-real", "m-doll", "m-walk"]) $(b).setAttribute("aria-pressed", "false");
   $("m-tour").setAttribute("aria-pressed", "true"); stage.classList.add("touring"); tbar.hidden = tctl.hidden = false;
-  controls.enabled = false; real.visible = doll.visible = boxes.visible = false; dims.visible = false;
+  controls.enabled = false; real.visible = doll.visible = boxes.visible = false; if (splat) splat.visible = false; dims.visible = false;
   scene.background = new THREE.Color(0x111111);
   showLoad("Loading the tour…"); hideMsg(); hint("Loading the tour…");
   renderer.domElement.focus({ preventScroll: true });
@@ -1164,6 +1172,7 @@ renderer.setAnimationLoop(() => {
   }
   if (touring) tourFrame(now, dt);
   else if (!walking) controls.update();
+  if (splat?.visible) splat.userData.update(camera);
   renderer.render(scene, camera);
   tags.forEach((t, i) => {
     place(t.el, t.p); t.el.textContent = spotTitle(twin.objects[i]); t.el.classList.toggle("sel", i === selected);
@@ -1189,6 +1198,204 @@ renderer.setAnimationLoop(() => {
 });
 $("loading").remove();
 
+// ---------- Gaussian splat (RSP1, see roomscan/splat_web.py) ----------
+// Trained on a free GPU from the scan's own frames (spatial/splat/): depth the mesh and the flat
+// photo walls smear (cabinet fronts, furniture, the floor) looks solid. Drawn here without workers
+// or WASM: each splat a screen-facing ellipse from its 3D covariance, sorted back to front on the
+// main thread only when the view has moved.
+const RSP = { LO: -12, HI: 1, C0: 0.28209479177387814, MAX: 500_000, MIN_ALPHA: 0.03 };
+function b64ToBytes(t) { const s = atob(t.trim()), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
+function bytesToB64(b) { let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); }
+// A trained 3DGS .ply (binary little-endian) -> RSP1 bytes, as splat_web.encode does it.
+function splatFromPly(buf) {
+  const bytes = new Uint8Array(buf), head = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 65536)));
+  const endAt = head.indexOf("end_header\n");
+  if (!head.startsWith("ply") || endAt < 0) throw new Error("that isn't a .ply file");
+  if (!head.includes("binary_little_endian")) throw new Error("the .ply must be binary little-endian");
+  const lines = head.slice(0, endAt).split("\n"), n = parseInt(lines.find((l) => l.startsWith("element vertex")).split(" ")[2]);
+  const size = { float: 4, float32: 4, double: 8, uchar: 1, uint8: 1 }, at = {};
+  let stride = 0;
+  for (const l of lines.filter((x) => x.startsWith("property"))) { const [, t, name] = l.split(" "); at[name] = { o: stride, t }; stride += size[t] || 4; }
+  for (const k of ["x", "f_dc_0", "opacity", "scale_0", "rot_0"]) if (!at[k]) throw new Error("that .ply isn't a Gaussian splat (no " + k + ")");
+  const dv = new DataView(buf, endAt + "end_header\n".length);
+  const f = (i, k) => { const p = at[k]; return p.t === "double" ? dv.getFloat64(i * stride + p.o, true) : dv.getFloat32(i * stride + p.o, true); };
+  const alpha = new Float32Array(n), keep = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { alpha[i] = 1 / (1 + Math.exp(-f(i, "opacity"))); keep[i] = alpha[i] >= RSP.MIN_ALPHA ? 1 : 0; }
+  // Floaters: outside the middle 99.6% on any axis (from a sample), by more than 30 cm.
+  const kept = []; for (let i = 0; i < n; i++) if (keep[i]) kept.push(i);
+  if (kept.length > 100) {
+    const step = Math.max(1, Math.floor(kept.length / 100_000));
+    for (const [a, k] of ["x", "y", "z"].entries()) {
+      const s = []; for (let j = 0; j < kept.length; j += step) s.push(f(kept[j], k)); s.sort((p, q) => p - q);
+      const lo = s[Math.floor(s.length * 0.002)] - 0.3, hi = s[Math.min(s.length - 1, Math.floor(s.length * 0.998))] + 0.3;
+      for (const i of kept) { const v = f(i, k); if (v < lo || v > hi) keep[i] = 0; }
+    }
+  }
+  let idx = []; for (let i = 0; i < n; i++) if (keep[i]) idx.push(i);
+  if (idx.length > RSP.MAX) {
+    const w = new Map(idx.map((i) => [i, alpha[i] * Math.exp((f(i, "scale_0") + f(i, "scale_1") + f(i, "scale_2")) * 2 / 3)]));
+    idx = idx.sort((p, q) => w.get(q) - w.get(p)).slice(0, RSP.MAX).sort((p, q) => p - q);
+  }
+  const m = idx.length, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const i of idx) ["x", "y", "z"].forEach((k, a) => { const v = f(i, k); lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); });
+  const sz = lo.map((l, a) => Math.max(hi[a] - l, 1e-6));
+  const out = new Uint8Array(32 + m * 17), odv = new DataView(out.buffer);
+  out.set([82, 83, 80, 49]); odv.setUint32(4, m, true);
+  for (let a = 0; a < 3; a++) { odv.setFloat32(8 + a * 4, m ? lo[a] : 0, true); odv.setFloat32(20 + a * 4, sz[a], true); }
+  const P = 32, S = P + m * 6, Q = S + m * 3, C = Q + m * 4, q8 = (v) => Math.round((v * 0.5 + 0.5) * 255), c8 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255);
+  idx.forEach((i, j) => {
+    ["x", "y", "z"].forEach((k, a) => odv.setUint16(P + (j * 3 + a) * 2, Math.round((f(i, k) - lo[a]) / sz[a] * 65535), true));
+    for (let a = 0; a < 3; a++) out[S + j * 3 + a] = Math.round((Math.min(RSP.HI, Math.max(RSP.LO, f(i, "scale_" + a))) - RSP.LO) / (RSP.HI - RSP.LO) * 255);
+    let q = [0, 1, 2, 3].map((a) => f(i, "rot_" + a)); const ql = Math.hypot(...q) || 1, sg = q[0] < 0 ? -1 : 1; q = q.map((v) => v / ql * sg);
+    for (let a = 0; a < 4; a++) out[Q + j * 4 + a] = q8(q[a]);
+    for (let a = 0; a < 3; a++) out[C + j * 4 + a] = c8(0.5 + RSP.C0 * f(i, "f_dc_" + a));
+    out[C + j * 4 + 3] = c8(alpha[i]);
+  });
+  return out;
+}
+function makeSplat(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (String.fromCharCode(...bytes.subarray(0, 4)) !== "RSP1") throw new Error("that isn't a splat file");
+  const n = dv.getUint32(4, true), lo = [0, 1, 2].map((a) => dv.getFloat32(8 + a * 4, true)), sz = [0, 1, 2].map((a) => dv.getFloat32(20 + a * 4, true));
+  const P = 32, S = P + n * 6, Q = S + n * 3, C = Q + n * 4;
+  const W = 2048, H = Math.max(1, Math.ceil(n / W));
+  const A = new Float32Array(W * H * 4), B = new Float32Array(W * H * 4), Cc = new Float32Array(W * H * 4);
+  const centres = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const p = [0, 1, 2].map((a) => lo[a] + dv.getUint16(P + (i * 3 + a) * 2, true) / 65535 * sz[a]);
+    const s = [0, 1, 2].map((a) => Math.exp(RSP.LO + bytes[S + i * 3 + a] / 255 * (RSP.HI - RSP.LO)));
+    let [w, x, y, z] = [0, 1, 2, 3].map((a) => bytes[Q + i * 4 + a] / 255 * 2 - 1); const ql = Math.hypot(w, x, y, z) || 1; w /= ql; x /= ql; y /= ql; z /= ql;
+    const R = [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+      2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+      2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+    const M = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((k) => R[k] * s[k % 3]);  // R times diag(s)
+    const cv = (r, c) => M[r * 3] * M[c * 3] + M[r * 3 + 1] * M[c * 3 + 1] + M[r * 3 + 2] * M[c * 3 + 2];
+    const r = bytes[C + i * 4], g = bytes[C + i * 4 + 1], b = bytes[C + i * 4 + 2];
+    A.set([p[0], p[1], p[2], bytes[C + i * 4 + 3] / 255], i * 4); B.set([cv(0, 0), cv(0, 1), cv(0, 2), cv(1, 1)], i * 4);
+    Cc.set([cv(1, 2), cv(2, 2), r * 65536 + g * 256 + b, 0], i * 4); centres.set(p, i * 3);
+  }
+  const texOf = (d) => { const t = new THREE.DataTexture(d, W, H, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; return t; };
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  const order = new Float32Array(n); for (let i = 0; i < n; i++) order[i] = i;
+  const orderAttr = new THREE.InstancedBufferAttribute(order, 1); orderAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute("splatIndex", orderAttr); geo.instanceCount = n;
+  const mat = new THREE.ShaderMaterial({
+    // Double-sided: an ellipse's axes can mirror its quad, which would otherwise be culled as a back face.
+    glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, side: THREE.DoubleSide,
+    uniforms: { tA: { value: texOf(A) }, tB: { value: texOf(B) }, tC: { value: texOf(Cc) }, viewport: { value: new THREE.Vector2(1, 1) }, focal: { value: new THREE.Vector2(1, 1) } },
+    vertexShader: `
+      precision highp float; precision highp int;
+      uniform highp sampler2D tA, tB, tC; uniform vec2 viewport, focal;
+      in float splatIndex; out vec4 vColor; out vec2 vPos;
+      void main() {
+        int i = int(splatIndex); ivec2 uv = ivec2(i % ${W}, i / ${W});
+        vec4 a = texelFetch(tA, uv, 0), b = texelFetch(tB, uv, 0), c = texelFetch(tC, uv, 0);
+        vec4 cam = modelViewMatrix * vec4(a.xyz, 1.0), clip = projectionMatrix * cam;
+        float lim = 1.2 * clip.w;
+        if (cam.z > -0.05 || clip.x < -lim || clip.x > lim || clip.y < -lim || clip.y > lim) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+        mat3 V = mat3(b.x, b.y, b.z, b.y, b.w, c.x, b.z, c.x, c.y);
+        float z = cam.z;
+        mat3 J = transpose(mat3(-focal.x / z, 0.0, focal.x * cam.x / (z * z), 0.0, -focal.y / z, focal.y * cam.y / (z * z), 0.0, 0.0, 0.0));
+        mat3 T = J * mat3(modelViewMatrix);
+        mat3 cov = T * V * transpose(T);
+        float d1 = cov[0][0] + 0.3, d2 = cov[1][1] + 0.3, off = cov[0][1];
+        float mid = 0.5 * (d1 + d2), rad = length(vec2(0.5 * (d1 - d2), off)), l1 = mid + rad, l2 = mid - rad;
+        if (l2 <= 0.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+        vec2 dir = vec2(off, l1 - d1);  // the major axis; zero for a round splat, so fall back to any axis
+        float dl = length(dir);
+        dir = dl > 1e-6 ? dir / dl : vec2(1.0, 0.0);
+        vec2 major = min(3.0 * sqrt(l1), 1024.0) * dir, minor = min(3.0 * sqrt(l2), 1024.0) * vec2(dir.y, -dir.x);
+        float rgb = c.z;
+        vColor = vec4(floor(rgb / 65536.0), mod(floor(rgb / 256.0), 256.0), mod(rgb, 256.0), 255.0 * a.w) / 255.0;
+        vPos = position.xy * 3.0;
+        vec2 ndc = clip.xy / clip.w + (position.x * major + position.y * minor) * 2.0 / viewport;
+        gl_Position = vec4(ndc, clip.z / clip.w, 1.0);
+      }`,
+    fragmentShader: `
+      precision highp float; in vec4 vColor; in vec2 vPos; out vec4 outColor;
+      void main() {
+        float p = -0.5 * dot(vPos, vPos);
+        float alpha = exp(p) * vColor.a;
+        if (p < -4.5 || alpha < 1.0 / 255.0) discard;
+        outColor = vec4(vColor.rgb, alpha);
+      }`,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false; mesh.renderOrder = 10; mesh.name = "splat";
+  // Back to front by depth along the view, counting sort on 16 bits; only after the view has moved.
+  const depth = new Float32Array(n), counts = new Uint32Array(65536), keys16 = new Uint16Array(n);
+  let lastPos = null, lastDir = null;
+  const size = new THREE.Vector2(), dirV = new THREE.Vector3();
+  mesh.userData.count = n;
+  mesh.userData.update = (cam) => {
+    renderer.getDrawingBufferSize(size);
+    mat.uniforms.viewport.value.copy(size);
+    mat.uniforms.focal.value.set(cam.projectionMatrix.elements[0] * size.x / 2, cam.projectionMatrix.elements[5] * size.y / 2);
+    cam.getWorldDirection(dirV);
+    if (lastPos && lastPos.distanceTo(cam.position) < 0.02 && lastDir.dot(dirV) > 0.9995) return;
+    lastPos = cam.position.clone(); lastDir = dirV.clone();
+    let mn = Infinity, mx = -Infinity;
+    const px = cam.position.x, py = cam.position.y, pz = cam.position.z, dx = dirV.x, dy = dirV.y, dz = dirV.z;
+    for (let i = 0; i < n; i++) {
+      const d = (centres[i * 3] - px) * dx + (centres[i * 3 + 1] - py) * dy + (centres[i * 3 + 2] - pz) * dz;
+      depth[i] = d; if (d < mn) mn = d; if (d > mx) mx = d;
+    }
+    const k = 65535 / Math.max(1e-6, mx - mn);
+    counts.fill(0);
+    for (let i = 0; i < n; i++) { const key = 65535 - ((depth[i] - mn) * k | 0); keys16[i] = key; counts[key]++; }  // far first
+    for (let i = 1; i < 65536; i++) counts[i] += counts[i - 1];
+    for (let i = n - 1; i >= 0; i--) order[--counts[keys16[i]]] = i;
+    orderAttr.needsUpdate = true;
+  };
+  return mesh;
+}
+let splatSource = null;  // where the shown splat came from, so the same one isn't loaded twice
+async function showSplat(url, label) {
+  if (!url || url === splatSource) return;
+  splatSource = url;
+  try {
+    showLoad("Loading the splat…");
+    const bytes = b64ToBytes(await (await fetch(url)).text());
+    const mesh = makeSplat(bytes);
+    if (splat) { scene.remove(splat); splat.geometry.dispose(); splat.material.dispose(); }
+    splat = mesh; splat.visible = mode === "splat"; scene.add(splat);
+    $("m-splat").title = `${label || "Splat"}: ${mesh.userData.count.toLocaleString()} splats`;
+    hideLoad();
+    if (mode !== "splat" && !touring && !splatShownOnce) { splatShownOnce = true; setMode("splat"); }
+  } catch (e) {
+    hideLoad(); splatSource = null; hint("The splat didn't load: " + (e?.message || "try again"));
+  }
+}
+let splatShownOnce = false;
+// Adding one on the page: the notebook's .ply (converted here, it's far too big to upload as it is)
+// or an already converted splat .txt, uploaded to this page's files and shared with the team.
+async function addSplat(file) {
+  const [dbx, , assets] = await capsP;
+  if (!dbx || !assets) { hint("Adding a splat needs this page open in claude.ai, with edit access."); return; }
+  try {
+    showLoad(`Reading ${file.name}…`);
+    let bytes;
+    if (/\.ply$/i.test(file.name)) { await new Promise((r) => setTimeout(r, 30)); bytes = splatFromPly(await file.arrayBuffer()); }
+    else bytes = b64ToBytes(await file.text());
+    makeSplat(bytes);  // refuses anything it can't draw, before uploading
+    showLoad("Uploading the splat…");
+    const url = (await assets.upload(new Blob([bytesToB64(bytes)], { type: "text/plain" }))).url;
+    const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
+    await dbx.doc(T + "splat/current").set({ url, splats: n, file: file.name, ...stamp() });
+    hideLoad();
+    await showSplat(url, file.name); setMode("splat");
+  } catch (e) { hideLoad(); hint("That splat didn't upload: " + (e?.message || "try again in a moment") + "."); }
+}
+$("m-splat").onclick = () => {
+  if (splat) { if (touring) endTour(); setMode(mode === "splat" ? (twin.mesh ? "real" : "doll") : "splat"); return; }
+  $("splat-file").click();
+};
+$("splat-file").addEventListener("change", async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) await addSplat(f); });
+if (twin.splat?.file) showSplat(R(twin.splat.file), "Splat");
+window.__splat = { splatFromPly, makeSplat, b64ToBytes, bytesToB64, current: () => splat };  // for tests
+
 // ---------- team data (shared with everyone who opens this) ----------
 let db = null, user = null;
 (async () => {
@@ -1200,6 +1407,7 @@ let db = null, user = null;
   team.canWrite = (await user?.can?.("data.write")) !== false;
   const sub = (path, fn) => db.collection(T + path).onSnapshot(fn, () => { team.error = "Shared notes can't be reached right now."; render(); });
   db.collection("scans").onSnapshot((s) => { team.scans = s.docs.map((d) => ({ id: d.id, ...d.data() })); scanPicker(); }, () => {});
+  sub("splat", (s) => { const d = s.docs.find((x) => x.id === "current")?.data(); if (d?.url) showSplat(safeUrl(d.url), d.file || "Splat"); });
   sub("nodes", (s) => { team.nodes = Object.fromEntries(s.docs.map((d) => [d.id, d.data()])); nodeNamesChanged(); });
   sub("spots", (s) => { team.spots = Object.fromEntries(s.docs.map((d) => [d.id, d.data()])); nodeNamesChanged(); if (selected != null && !touring) drawDims(selected); render(); });
   sub("products", (s) => { team.products = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
@@ -1568,6 +1776,7 @@ function aboutView(p) {
     pr.triangles_painted ? `Painted ${Math.round(pr.triangles_painted * 100)}% of the surface from the scan's frames, choosing the sharpest, most head-on view where nothing stood in the way.` : null,
     pr.exposure_gain_range ? `Evened out exposure between frames (corrections from ${pr.exposure_gain_range[0]}× to ${pr.exposure_gain_range[1]}×).` : null,
     twin.mesh ? `Shrunk to ${twin.mesh.triangles.toLocaleString()} triangles for the web.` : null,
+    splat ? `Splat view: a Gaussian splat trained from the scan's own frames on a free cloud GPU (${splat.userData.count.toLocaleString()} splats), in the room's coordinates. Measure lands on the photo walls and floor under it.` : null,
     "Shelf edges found by projecting the frames onto each unit's front at its real size. Sizes are estimates: confirm with a tape.",
   ].filter(Boolean);
   const ul = el("ul", { class: "small" }); for (const t of items) ul.append(el("li", { text: t })); p.append(ul);

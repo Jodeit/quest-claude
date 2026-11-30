@@ -32,8 +32,8 @@ Free GPU, about 10-20 minutes for a room on a T4.
    cell asks for the zip; the last cell downloads `<room>.ply`.
    **Kaggle:** Settings → Accelerator → **GPU T4**, Internet **on**; add the zip as a dataset
    (Add input → Upload, keep it private); Run all. The .ply lands in Output.
-3. Open the .ply in a splat viewer (for example superspl.at/editor, or the twin page once it shows
-   splats). Its world is RoomPlan's: metres, y up.
+3. On the room's twin page, tap **Splat** and pick the .ply: the page shrinks it for phones, shares
+   it with the team and lines it up with the room. Any 3DGS viewer opens it too (superspl.at/editor).
 
 `STEPS = 7000` is a quick look; 15000-30000 is sharper and takes proportionally longer.
 """),
