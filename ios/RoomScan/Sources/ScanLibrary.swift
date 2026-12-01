@@ -190,8 +190,19 @@ final class ScanLibrary: ObservableObject {
         let frames = keyframes(for: s)
         guard !frames.isEmpty else { return }
         let dir = elevationsFolder(s)
-        let made = await Task.detached(priority: .userInitiated) {
-            WallElevations.render(room, frames: frames, to: dir, progress: progress)
+        let meshFile = meshURL(s)
+        let made = await Task.detached(priority: .userInitiated) { () -> [Elevation] in
+            let made = WallElevations.render(room, frames: frames, to: dir, progress: progress)
+            // Rendering rewrites storage.json without the LiDAR's shelf check (addMesh runs it when the
+            // detailed 3D is saved): with a mesh already saved, check the new shelf edges against it again,
+            // or a rebuild (or elevations finishing after the detailed 3D) would lose the dashed doubts.
+            if let mesh = LiDARMesh.read(from: meshFile) {
+                let fronts = WallElevations.loadStorageFronts(from: dir).map { $0.0 }
+                if !fronts.isEmpty, let data = try? JSONEncoder().encode(mesh.confirmShelves(fronts, room: room)) {
+                    try? data.write(to: dir.appendingPathComponent("storage.json"))
+                }
+            }
+            return made
         }.value
         guard !made.isEmpty else { return }
         try? FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),

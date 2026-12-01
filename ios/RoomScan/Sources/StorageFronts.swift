@@ -111,11 +111,19 @@ extension WallElevations {
                     rgb += bm.sample(px.0, px.1) * weight
                     total += weight
                 }
-                let color = total > 0 ? rgb / total : SIMD3<Float>(236, 236, 236)
                 let o = (j * w + i) * 4
-                out[o] = UInt8(Swift.min(255, color.x)); out[o + 1] = UInt8(Swift.min(255, color.y))
-                out[o + 2] = UInt8(Swift.min(255, color.z))
-                lum[j * w + i] = 0.299 * color.x + 0.587 * color.y + 0.114 * color.z
+                if total > 0 {
+                    let color = rgb / total
+                    out[o] = UInt8(Swift.min(255, color.x)); out[o + 1] = UInt8(Swift.min(255, color.y))
+                    out[o + 2] = UInt8(Swift.min(255, color.z))
+                    lum[j * w + i] = 0.299 * color.x + 0.587 * color.y + 0.114 * color.z
+                } else {
+                    // Not photographed: hatched, as on the wall elevations, so it doesn't read as a pale
+                    // panel (a unit's report page showed a gray quarter-disc that wasn't there). The shelf
+                    // search sees it as flat (lum stays 236), so the hatching can't pass for edges.
+                    let shade: UInt8 = ((i + j) / 6) % 2 == 0 ? 222 : 240
+                    out[o] = shade; out[o + 1] = shade; out[o + 2] = shade
+                }
             }
         }
 

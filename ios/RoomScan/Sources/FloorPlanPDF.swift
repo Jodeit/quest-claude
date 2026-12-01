@@ -680,14 +680,18 @@ enum FloorPlanPDF {
         let left = CGRect(x: margin + 24, y: margin + 76, width: tx - margin - 60, height: page.height - 2 * margin - 76 - 36)
 
         // Left: the front elevation as an architect draws it: to a standard scale, the shelves as boards,
-        // clear openings chained up the side. The front photo goes beside the table as a reference.
+        // clear openings chained up the side, drawn over the unit's own front photo at the same scale,
+        // so a line that isn't a real shelf shows. (The photo used to sit beside the table as a
+        // thumbnail, too small to check the drawing against: a sliver for a tall bookcase.)
         let f = front?.0
         let taped: (String) -> Float? = { measured.confirmed["\(key)|\($0)"] }
         let thickness = taped("shelf thickness") ?? f?.shelfThickness ?? StorageFront.typicalShelf
         let clear = f?.clear(thickness: thickness) ?? []
         let openings: [(top: Float, bottom: Float)] = clear.reversed().map { ($0.top, $0.bottom) }  // top first
+        let photo = front.flatMap { UIImage(contentsOfFile: $0.1.path) }
         drawCasework(in: left, width: f?.width ?? size.x, height: f?.height ?? size.y, depth: size.z,
-                     shelves: f?.shelves ?? [], thickness: thickness, thicknessTaped: taped("shelf thickness") != nil,
+                     shelves: f?.shelves ?? [], confirmed: f?.confirmed, photo: photo, thickness: thickness,
+                     thicknessTaped: taped("shelf thickness") != nil,
                      openingsTopFirst: openings, taped: taped, label: label, hasFront: f != nil, units: units, ctx: ctx)
 
         // Right: the Scan / Tape table. Scan is the estimate; Tape is a box to fill in (or the entered value).
@@ -739,7 +743,7 @@ enum FloorPlanPDF {
             // Rows run down the page; when they reach the footer the list continues on a new page
             // under the spot's name, so nothing runs off the page.
             let bottom: CGFloat = page.height - margin - 40
-            var limit: CGFloat = bottom - (photos.isEmpty || front == nil ? 0 : 110)
+            var limit: CGFloat = bottom - (photos.isEmpty ? 0 : 110)
             func continuePage() {
                 begin(pdf, pager, page)
                 text(name.uppercased(), at: CGPoint(x: margin, y: margin), size: 8, weight: .semibold, color: gold, anchor: .topLeft)
@@ -769,15 +773,8 @@ enum FloorPlanPDF {
             y += 18
         }
 
-        // Then the front photo the shelves were found in, and the photos of it.
-        var box = CGRect(x: tx, y: y + 8, width: tableW, height: page.height - margin - 30 - y - 8)
-        if let fr = front, box.height > 60, let image = UIImage(contentsOfFile: fr.1.path), image.size.width > 0 {
-            let pw = photos.isEmpty ? tableW : tableW / 2 - 4
-            let k = Swift.min(pw / image.size.width, (box.height - 12) / image.size.height)
-            image.draw(in: CGRect(x: box.minX, y: box.minY, width: image.size.width * k, height: image.size.height * k))
-            text("Front, from the scan", at: CGPoint(x: box.minX, y: box.minY + image.size.height * k + 6), size: 8, color: faint, anchor: .left)
-            box = CGRect(x: box.minX + pw + 8, y: box.minY, width: tableW - pw - 8, height: box.height)
-        }
+        // Then the photos pinned to it (its front photo is in the drawing).
+        let box = CGRect(x: tx, y: y + 8, width: tableW, height: page.height - margin - 30 - y - 8)
         if !photos.isEmpty, box.height > 60, box.width > 60 { photoGrid(photos, in: box, columns: box.width > 160 ? 2 : 1) }
         let note: String = (openings.isEmpty ? "" : "Openings are clear: from the top of one shelf board to the underside of the next. ")
             + "Check critical dimensions with a tape before ordering product."
@@ -790,6 +787,7 @@ enum FloorPlanPDF {
     /// chained up the right with the overall height outside them, the width below, ticks at every
     /// dimension, and a title with the scale. Tape-measured sizes replace the estimates, marked ✓.
     private static func drawCasework(in box: CGRect, width W: Float, height H: Float, depth D: Float, shelves: [Float],
+                                     confirmed: [Bool]? = nil, photo: UIImage? = nil,
                                      thickness t: Float, thicknessTaped: Bool, openingsTopFirst: [(top: Float, bottom: Float)],
                                      taped: (String) -> Float?, label: String, hasFront: Bool, units: Units, ctx: CGContext) {
         let room = CGSize(width: box.width - 96, height: box.height - 96)
@@ -805,28 +803,43 @@ enum FloorPlanPDF {
         func tick(_ p: CGPoint) { line(ctx, CGPoint(x: p.x - 3, y: p.y + 3), CGPoint(x: p.x + 3, y: p.y - 3), width: 1, color: ink, cap: .butt) }
         func dim(_ s: String, taped: Bool) -> String { taped ? s + " ✓" : s }
 
+        // The unit's front photo, to the drawing's scale, under the lines: what the lines claim can be
+        // checked against what's there.
+        let outline = CGRect(x: x0, y: yTop, width: x1 - x0, height: yBot - yTop)
+        if let photo, photo.size.width > 0 { photo.draw(in: outline) }
         // Outline, side panels and boards. Boards and panels only where shelves were found.
         ctx.setStrokeColor(ink.cgColor)
         ctx.setLineWidth(1.6)
-        ctx.stroke(CGRect(x: x0, y: yTop, width: x1 - x0, height: yBot - yTop))
+        ctx.stroke(outline)
         let tp = CGFloat(t) * k
+        let doubtful = Set(shelves.indices.filter { confirmed?.indices.contains($0) == true && confirmed?[$0] == false })
         if !shelves.isEmpty {
             line(ctx, CGPoint(x: x0 + tp, y: yTop), CGPoint(x: x0 + tp, y: yBot), width: 0.6, color: ink, cap: .butt)
             line(ctx, CGPoint(x: x1 - tp, y: yTop), CGPoint(x: x1 - tp, y: yBot), width: 0.6, color: ink, cap: .butt)
-            for sh in shelves {
+            for (n, sh) in shelves.enumerated() {
                 let r = CGRect(x: x0 + tp, y: yAt(Swift.min(H, sh + t)), width: x1 - x0 - 2 * tp, height: Swift.max(0.8, tp))
-                ctx.setFillColor(UIColor(white: 0.86, alpha: 1).cgColor)
+                // Over a photo the board is a translucent band, so the real shelf (or its absence) shows through.
+                ctx.setFillColor(UIColor(white: photo == nil ? 0.86 : 1, alpha: photo == nil ? 1 : 0.55).cgColor)
                 ctx.fill(r)
+                ctx.saveGState()
                 ctx.setStrokeColor(ink.cgColor)
                 ctx.setLineWidth(0.6)
+                // An edge the LiDAR didn't confirm as a shelf (a drawer front, a box lid…) is dashed.
+                if doubtful.contains(n) { ctx.setLineDash(phase: 0, lengths: [3, 2]) }
                 ctx.stroke(r)
+                ctx.restoreGState()
             }
         }
-        // Each opening numbered inside, as in the table.
+        // Each opening numbered inside, as in the table (on a white tab, legible over the photo).
         if openingsTopFirst.count > 1 {
             for (n, o) in openingsTopFirst.enumerated() {
-                text("\(n + 1)", at: CGPoint(x: x0 + tp + 8, y: (yAt(o.top) + yAt(o.bottom)) / 2), size: 8, weight: .semibold,
-                     color: faint, anchor: .left)
+                let at = CGPoint(x: x0 + tp + 5, y: (yAt(o.top) + yAt(o.bottom)) / 2)
+                if photo != nil {
+                    ctx.setFillColor(UIColor(white: 1, alpha: 0.85).cgColor)
+                    ctx.fill(CGRect(x: at.x - 2, y: at.y - 6, width: n + 1 >= 10 ? 14 : 9, height: 12))
+                }
+                text("\(n + 1)", at: CGPoint(x: at.x, y: at.y), size: 8, weight: .semibold,
+                     color: photo == nil ? faint : ink, anchor: .left)
             }
         }
 
@@ -869,6 +882,8 @@ enum FloorPlanPDF {
         let note = !hasFront ? "No straight-on photo of its front, so no shelves: drawn from the scan's box."
             : shelves.isEmpty ? "No shelves found in its front photo."
             : "Shelves drawn \(units.arch(t)) thick\(thicknessTaped ? " (taped)" : " (typical): tape one to correct")."
+            + (doubtful.isEmpty ? "" : " Dashed: an edge seen in the photo that the LiDAR didn't find a shelf at"
+               + " (a drawer front or a box lid, perhaps).")
             + " Sizes are scan estimates unless marked ✓."
         textBox(note, in: CGRect(x: x0, y: ty + 25, width: box.maxX - x0, height: 24), size: 7.5, color: faint)
     }
