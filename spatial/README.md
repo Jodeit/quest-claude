@@ -169,3 +169,23 @@ long they stayed, coverage, taps, errors, and spoken notes transcribed on the ph
 connected to the server follows it with `list_feedback_sessions`, `feedback_timeline` (pass
 `since` = the last `last_t`), `feedback_screen` (the screen at a moment) and `feedback_review` (one
 HTML page). `scripts/feedback_review.py` makes the same page from a session the app shared as a .zip.
+
+### The relay: feedback sessions on the public internet (Vercel + Neon)
+
+`spatial/relay/` is a small stand-in for `roomscan serve` that runs free on Vercel, so the phone
+can stream a feedback session from anywhere and any Claude (claude.ai, a cloud Claude Code session)
+can follow it live. It takes the same uploads the app already makes (`/feedback/...`, and
+`/scans` so live scan uploads don't fail; it keeps only each scan's latest capture and builds no
+IFC) and serves the four feedback tools over MCP (stateless, JSON replies). Storage is Neon
+Postgres; screens are re-encoded to about 30 KB, and only the newest 20 sessions (none older than
+14 days) are kept, to stay inside the free tiers.
+
+- Vercel project: Root Directory `spatial/relay`, connected to this repo, so a push to `main`
+  deploys it. Add Neon from the project's Storage tab (sets `DATABASE_URL`), and set `RELAY_TOKEN`
+  (any long random string). Optional: `RELAY_KEEP_SESSIONS`, `RELAY_KEEP_DAYS`.
+- Phone: RoomScan → Settings → server `https://<project>.vercel.app`, the token.
+- Claude: add a custom connector at `https://<project>.vercel.app/mcp/<token>` (the token in the
+  path, for clients that take only a URL), or send `Authorization: Bearer <token>` to `/mcp`.
+- `relay/feedback.py` is a copy of `roomscan/feedback.py` (Vercel deploys the folder alone);
+  `tests/test_relay.py` fails when they differ. Locally: `RELAY_SQLITE=relay.db RELAY_TOKEN=…
+  uvicorn relay:app` from `spatial/relay`.

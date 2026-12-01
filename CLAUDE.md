@@ -27,6 +27,8 @@ so always pull before starting work.
 - `spatial/` — roomscan: RoomPlan (iPhone LiDAR) scans → IFC4 via IfcOpenShell, served over MCP
   (stdio or HTTP with a bearer token). Python; `scripts/roomscan` wraps it. Tests run in CI
   (`.github/workflows/spatial.yml`) and locally with pytest.
+  `spatial/relay/` is its feedback-session relay on Vercel + Neon (auto-deploys from `main`); its
+  `feedback.py` is a copy of `roomscan/feedback.py`, kept equal by a test.
 - `ios/RoomScan/` — the iPhone capture app for roomscan (SwiftUI + RoomPlan). XcodeGen
   `project.yml`; the .xcodeproj isn't checked in. CI (`.github/workflows/ios.yml`, macOS) is the
   only compiler we have: check it after Swift changes. It also builds an unsigned .ipa.
