@@ -518,6 +518,8 @@ struct ScanScreen: View {
             }
             .buttonBorderShape(.capsule)
             .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         case .done:
             HStack(spacing: 10) {
                 Button("Close") {
@@ -550,6 +552,9 @@ struct ScanScreen: View {
             }
             .buttonBorderShape(.capsule)
             .font(.subheadline.weight(.semibold))
+            // Three buttons on a 402-point screen: "Detailed 3D" wrapped to two lines. Shrink a little instead.
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         default:
             Button("Close", action: close).buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
         }

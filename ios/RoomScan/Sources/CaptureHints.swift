@@ -127,9 +127,9 @@ struct CaptureHints {
     }
 }
 
-/// Matterport-style stops for the photo-real pass: staying put (under 45 cm across the floor for
-/// 1.5 s; height is ignored, so raising, lowering or swinging the phone round at arm's length keeps
-/// the stop) starts a stop with the next id, or the earlier id when it is back within 60 cm of an
+/// Matterport-style stops for the photo-real pass: staying put (the person's estimated position, 35 cm
+/// behind the phone, moving under 45 cm across the floor for 1.5 s; height is ignored, so raising,
+/// lowering or turning round with the phone keeps the stop) starts a stop with the next id, or the earlier id when it is back within 60 cm of an
 /// earlier stop; while it lasts, the heading is tracked in 30-degree sectors so the person
 /// can be told how far round they have turned. Frames kept during a stop carry its id.
 /// Where a stop stands, for the ring on the scan screen: the 30-degree sectors turned through (of
@@ -206,7 +206,13 @@ struct StopTracker {
 
     /// Called about four times a second with the camera pose and the frame's timestamp.
     mutating func update(pose: simd_float4x4, time: TimeInterval) {
-        let pos = simd_make_float3(pose.columns.3)
+        // Where the person stands, not where the phone is: held out in front, the phone swings round
+        // a circle about 70 cm across as they turn on the spot, and a feedback session had every spot
+        // end within 1-3 s (16-41% round) on that alone. The body is about 35 cm behind the phone.
+        var pos = simd_make_float3(pose.columns.3)
+        var forward = -simd_make_float3(pose.columns.2)
+        forward.y = 0
+        if simd_length(forward) > 1e-3 { pos -= simd_normalize(forward) * 0.35 }
         guard let a = anchor else {
             anchor = pos
             anchorTime = time

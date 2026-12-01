@@ -51,6 +51,10 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     private var computingCoverage = false
     /// The wall the coverage hint is about, kept until it turns green (Coverage.target).
     private var coverageTarget: UUID?
+    /// The hint's wall, its best coverage so far and since when (noteTargetProgress).
+    private var targetProgress: (key: UUID, best: Float, since: Date)?
+    /// Walls the hint stopped sending the person to (no better for 20 s).
+    private var gaveUpOn = Set<UUID>()
     private var lastTriangleCount: TimeInterval = 0
 
     private var captureView: RoomCaptureView!
@@ -159,6 +163,8 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         lastKey = nil
         lastPoll = nil
         coverageTarget = nil
+        targetProgress = nil
+        gaveUpOn = []
         stops.reset()
         sessionToRoom = matrix_identity_float4x4  // the next room is in whatever coordinates RoomPlan gives it
         start()
@@ -371,16 +377,37 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         lastCoverage = Date()
         let frames = frameInfo
         let target = coverageTarget
+        let skip = gaveUpOn
         Task {
             let snapshot = await Task.detached(priority: .utility) {
-                Coverage.compute(room: room, frames: frames, camera: pose, target: target)
+                Coverage.compute(room: room, frames: frames, camera: pose, target: target, skip: skip)
             }.value
             computingCoverage = false
             if running {
                 coverageTarget = snapshot.target
+                noteTargetProgress(snapshot)
                 overlay.snapshot = snapshot
                 onCoverage?(snapshot)
             }
+        }
+    }
+
+    /// Gives up on the hint's wall when it hasn't gained 3 points in 20 s: a feedback session had the
+    /// hint send the person to one wall for 45 s while it crept from 73% to 77% (the rest of it hidden
+    /// from anywhere they could stand). Done still counts it as weak.
+    private func noteTargetProgress(_ snapshot: CoverageSnapshot) {
+        guard let key = snapshot.target, let wall = snapshot.walls.first(where: { $0.key == key }) else {
+            targetProgress = nil
+            return
+        }
+        guard let p = targetProgress, p.key == key, wall.fraction < p.best + 0.03 else {
+            targetProgress = (key, wall.fraction, Date())
+            return
+        }
+        if Date().timeIntervalSince(p.since) > 20 {
+            gaveUpOn.insert(key)
+            coverageTarget = nil
+            targetProgress = nil
         }
     }
 

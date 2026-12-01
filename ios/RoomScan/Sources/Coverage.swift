@@ -81,13 +81,16 @@ enum Coverage {
     /// The wall to send the person to: the one the hint was already about while it still needs work,
     /// else the weakest. A feedback session showed the hint going left, behind, ahead within three
     /// seconds as the weakest wall changed under a person turning round.
-    private static func target(_ walls: [CoverageSnapshot.Wall], prefer: UUID?) -> CoverageSnapshot.Wall? {
-        let open = walls.filter { $0.length > 0.6 && $0.fraction < 0.85 }
+    private static func target(_ walls: [CoverageSnapshot.Wall], prefer: UUID?, skip: Set<UUID> = []) -> CoverageSnapshot.Wall? {
+        let open = walls.filter { $0.length > 0.6 && $0.fraction < 0.85 && !skip.contains($0.key) }
         if let prefer, let w = open.first(where: { $0.key == prefer }) { return w }
         return open.min(by: { $0.fraction < $1.fraction })
     }
 
-    static func compute(room: CapturedRoom, frames: [Keyframe], camera: simd_float4x4, target prefer: UUID? = nil) -> CoverageSnapshot {
+    /// `skip`: walls the hint has given up on (no better after a while: the rest of them can't be seen
+    /// from where the person can stand), left out of the hint but not out of the map or the counts.
+    static func compute(room: CapturedRoom, frames: [Keyframe], camera: simd_float4x4, target prefer: UUID? = nil,
+                        skip: Set<UUID> = []) -> CoverageSnapshot {
         let cams = frames.map(Cam.init)
         let camPos = simd_make_float3(camera.columns.3)
         let flatCam = SIMD2(camPos.x, camPos.z)
@@ -143,7 +146,8 @@ enum Coverage {
         // the map put at 75% (once walls in the way counted) came out with a hole in its elevation.
         let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }
         var hint: String?
-        let worst = target(walls, prefer: prefer)
+        let worst = target(walls, prefer: prefer, skip: skip)
+        let gaveUp = walls.contains { skip.contains($0.key) && $0.length > 0.6 && $0.fraction < 0.85 }
         if let worst {
             // No percentage: it ticked up every second, so the card's text kept changing under the
             // person; the map's colour shows progress, and the text only changes with the direction.
@@ -155,8 +159,10 @@ enum Coverage {
             // Covered is not finished: a corner's two walls can be fully photographed with the rest
             // of the room still to find, and "every wall is well covered" read as "you're done".
             let outline = Outline.check(room)
-            hint = outline.closed ? "Every wall is well covered."
-                : "These \(outline.walls) wall\(outline.walls == 1 ? " is" : "s are") covered. Keep walking round the room to find the rest."
+            hint = !outline.closed
+                ? "These \(outline.walls) wall\(outline.walls == 1 ? " is" : "s are") covered. Keep walking round the room to find the rest."
+                : gaveUp ? "That's as much of the walls as the camera can reach from here. Tap Done when you're ready."
+                : "Every wall is well covered."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
                                 weakWalls: weak.count, floorNear: floor.fraction, target: worst?.key)
