@@ -185,12 +185,13 @@ final class ScanLibrary: ObservableObject {
 
     /// Projects the scan's keyframes onto each wall, then redraws the plan PDF with them.
     /// Takes a few seconds; runs off the main thread.
-    func addElevations(_ s: SavedScan, room: CapturedRoom) async {
+    func addElevations(_ s: SavedScan, room: CapturedRoom,
+                       progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async {
         let frames = keyframes(for: s)
         guard !frames.isEmpty else { return }
         let dir = elevationsFolder(s)
         let made = await Task.detached(priority: .userInitiated) {
-            WallElevations.render(room, frames: frames, to: dir)
+            WallElevations.render(room, frames: frames, to: dir, progress: progress)
         }.value
         guard !made.isEmpty else { return }
         try? FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),

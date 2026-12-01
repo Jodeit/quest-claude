@@ -49,6 +49,8 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     private var latestRoom: CapturedRoom?
     private var lastCoverage = Date.distantPast
     private var computingCoverage = false
+    /// The wall the coverage hint is about, kept until it turns green (Coverage.target).
+    private var coverageTarget: UUID?
     private var lastTriangleCount: TimeInterval = 0
 
     private var captureView: RoomCaptureView!
@@ -156,6 +158,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         latestRoom = nil
         lastKey = nil
         lastPoll = nil
+        coverageTarget = nil
         stops.reset()
         sessionToRoom = matrix_identity_float4x4  // the next room is in whatever coordinates RoomPlan gives it
         start()
@@ -180,6 +183,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         meshPass = true
         lastKey = nil
         lastPoll = nil
+        coverageTarget = nil  // the mesh's weak walls aren't the photos' weak walls
         stops.endStop()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -366,12 +370,14 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         computingCoverage = true
         lastCoverage = Date()
         let frames = frameInfo
+        let target = coverageTarget
         Task {
             let snapshot = await Task.detached(priority: .utility) {
-                Coverage.compute(room: room, frames: frames, camera: pose)
+                Coverage.compute(room: room, frames: frames, camera: pose, target: target)
             }.value
             computingCoverage = false
             if running {
+                coverageTarget = snapshot.target
                 overlay.snapshot = snapshot
                 onCoverage?(snapshot)
             }
@@ -390,6 +396,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         computingCoverage = true
         lastCoverage = Date()
         let frames = frameInfo
+        let target = coverageTarget
         Task {
             let snapshot = await Task.detached(priority: .utility) { () -> CoverageSnapshot? in
                 // Undo the switch's jump, then level the floor onto RoomPlan's: the jump can leave
@@ -401,10 +408,11 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
                 let dy = m.levelOffset(floorY: floorY, ceilingY: ceilingY)
                 let stride = Swift.max(1, m.positions.count / 120_000)
                 let points = Swift.stride(from: 0, to: m.positions.count, by: stride).map { m.positions[$0] + SIMD3<Float>(0, dy, 0) }
-                return Coverage.fromMesh(room: room, points: points, frames: frames, camera: pose)
+                return Coverage.fromMesh(room: room, points: points, frames: frames, camera: pose, target: target)
             }.value
             computingCoverage = false
             if meshPass, let snapshot {
+                coverageTarget = snapshot.target
                 overlay.snapshot = snapshot
                 onCoverage?(snapshot)
             }

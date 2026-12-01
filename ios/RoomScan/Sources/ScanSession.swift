@@ -64,6 +64,8 @@ final class ScanSession: ObservableObject, Identifiable {
     /// Ten seconds into a room with no wall found yet: time for our own first-step tip (before that,
     /// RoomPlan's coaching is on screen and says it).
     @Published private(set) var slowStart = false
+    /// While the saved room's wall elevations are being drawn, what to say about it.
+    @Published private(set) var elevationNote: String?
     let controller = RoomCaptureController()
 
     @Published private(set) var phase: Phase = .scanning {
@@ -139,7 +141,8 @@ final class ScanSession: ObservableObject, Identifiable {
         slowStart = false
         let started = startedAt
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            // 15 s: at 10 the tip showed 0.6 s before RoomPlan found its first walls, a flicker.
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard let self, self.startedAt == started, self.phase == .scanning, self.counts.walls == 0 else { return }
             self.slowStart = true
         }
@@ -198,8 +201,9 @@ final class ScanSession: ObservableObject, Identifiable {
             meshPassRunning = true
             previews = []
             coverage = nil  // the pass reports its own, from the mesh
-            serverStatus = "Detailed 3D: sweep the room slowly, close to things you care about, until the "
-                + "blue mesh covers them. Then tap Finish."
+            // No instructions here: the hint card gives them (spot by spot), and this line saying
+            // "sweep the room" under a card saying "turn on the spot" read as two different jobs.
+            serverStatus = ""
         } else {
             serverStatus = "This device can't build a LiDAR mesh."
         }
@@ -399,12 +403,6 @@ final class ScanSession: ObservableObject, Identifiable {
             phase = .failed("Couldn't save the scan: \(error.localizedDescription)")
             return
         }
-        if !controller.keyframes.isEmpty {
-            let status = serverStatus
-            serverStatus = "Making wall elevations…"
-            await library.addElevations(saved, room: room)
-            serverStatus = status
-        }
         if client != nil {
             while sending { try? await Task.sleep(nanoseconds: 100_000_000) }  // let a live send land first
             serverStatus = "Sending…"
@@ -427,5 +425,21 @@ final class ScanSession: ObservableObject, Identifiable {
         checklist = buildChecklist(saved)
         roomsSaved += 1
         phase = .done(saved)
+        // The wall elevations come after the room shows as saved: a feedback session spent 28 s on
+        // "Processing" for them, with the caption blaming RoomPlan. The upload doesn't need them.
+        if !controller.keyframes.isEmpty { await makeElevations(saved, room: room) }
+    }
+
+    private func makeElevations(_ saved: SavedScan, room: CapturedRoom) async {
+        elevationNote = "Drawing the walls from your photos…"
+        await library.addElevations(saved, room: room) { done, total in
+            Task { @MainActor [weak self] in
+                self?.elevationNote = "Drawing the walls from your photos: \(done) of \(total)…"
+            }
+        }
+        elevationNote = nil
+        // Storage fronts come with the elevations: the checklist knows more now, if it's still this room's.
+        guard case let .done(now) = phase, now.id == saved.id, !meshPassRunning else { return }
+        checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
     }
 }

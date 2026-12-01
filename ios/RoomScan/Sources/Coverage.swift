@@ -8,6 +8,7 @@ import simd
 struct CoverageSnapshot {
     struct Wall: Identifiable {
         let id: Int
+        let key: UUID           // RoomPlan's identifier: stays with the wall when the list reorders
         let a, b: SIMD2<Float>  // ends on the floor, top view (ARKit x, z)
         let length: Float
         let fraction: Float
@@ -31,6 +32,9 @@ struct CoverageSnapshot {
     /// Share of the floor within 2 m of the phone that some kept photo has seen, nil before any floor
     /// is known. The 360 views fill unseen floor by copying seen floor, which is where they go wrong.
     var floorNear: Float?
+    /// The wall the hint is about. Passed back into the next computation, so the hint stays on one
+    /// wall until it turns green instead of jumping to whichever is weakest that second.
+    var target: UUID?
 }
 
 /// Whether RoomPlan's walls close round the room, top view: every end of every wall meets another wall
@@ -74,7 +78,16 @@ enum Outline {
 enum Coverage {
     private static let cell: Float = 0.3
 
-    static func compute(room: CapturedRoom, frames: [Keyframe], camera: simd_float4x4) -> CoverageSnapshot {
+    /// The wall to send the person to: the one the hint was already about while it still needs work,
+    /// else the weakest. A feedback session showed the hint going left, behind, ahead within three
+    /// seconds as the weakest wall changed under a person turning round.
+    private static func target(_ walls: [CoverageSnapshot.Wall], prefer: UUID?) -> CoverageSnapshot.Wall? {
+        let open = walls.filter { $0.length > 0.6 && $0.fraction < 0.85 }
+        if let prefer, let w = open.first(where: { $0.key == prefer }) { return w }
+        return open.min(by: { $0.fraction < $1.fraction })
+    }
+
+    static func compute(room: CapturedRoom, frames: [Keyframe], camera: simd_float4x4, target prefer: UUID? = nil) -> CoverageSnapshot {
         let cams = frames.map(Cam.init)
         let camPos = simd_make_float3(camera.columns.3)
         let flatCam = SIMD2(camPos.x, camPos.z)
@@ -117,7 +130,7 @@ enum Coverage {
                 }
             }
             let left = f.world(u: 0, v: 0), right = f.world(u: f.width, v: 0)
-            walls.append(.init(id: i, a: SIMD2(left.x, left.z), b: SIMD2(right.x, right.z), length: f.width,
+            walls.append(.init(id: i, key: w.identifier, a: SIMD2(left.x, left.z), b: SIMD2(right.x, right.z), length: f.width,
                                fraction: Float(covered) / Float(nu * nv)))
         }
 
@@ -130,7 +143,8 @@ enum Coverage {
         // the map put at 75% (once walls in the way counted) came out with a hole in its elevation.
         let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }
         var hint: String?
-        if let worst = walls.filter({ $0.length > 0.6 && $0.fraction < 0.85 }).min(by: { $0.fraction < $1.fraction }) {
+        let worst = target(walls, prefer: prefer)
+        if let worst {
             // No percentage: it ticked up every second, so the card's text kept changing under the
             // person; the map's colour shows progress, and the text only changes with the direction.
             hint = "Point at the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
@@ -145,7 +159,7 @@ enum Coverage {
                 : "These \(outline.walls) wall\(outline.walls == 1 ? " is" : "s are") covered. Keep walking round the room to find the rest."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
-                                weakWalls: weak.count, floorNear: floor.fraction)
+                                weakWalls: weak.count, floorNear: floor.fraction, target: worst?.key)
     }
 
     /// For the photo-real pass: how much of each RoomPlan wall the LiDAR mesh has reached, on a 10 cm
@@ -153,7 +167,8 @@ enum Coverage {
     /// openings left out). On a real scan the closet walls came out 66-83% covered while the main walls
     /// were 86-100%: this is what points the scanner back at them. `points` in RoomPlan's coordinates.
     /// The floor around the phone is judged from the kept photos (`frames`), as in `compute`.
-    static func fromMesh(room: CapturedRoom, points: [SIMD3<Float>], frames: [Keyframe], camera: simd_float4x4) -> CoverageSnapshot {
+    static func fromMesh(room: CapturedRoom, points: [SIMD3<Float>], frames: [Keyframe], camera: simd_float4x4,
+                         target prefer: UUID? = nil) -> CoverageSnapshot {
         let camPos = simd_make_float3(camera.columns.3)
         let flatCam = SIMD2(camPos.x, camPos.z)
         var heading = SIMD2(-camera.columns.2.x, -camera.columns.2.z)
@@ -202,7 +217,7 @@ enum Coverage {
                 }
             }
             let left = f.world(u: 0, v: 0), right = f.world(u: f.width, v: 0)
-            walls.append(.init(id: i, a: SIMD2(left.x, left.z), b: SIMD2(right.x, right.z), length: f.width,
+            walls.append(.init(id: i, key: w.identifier, a: SIMD2(left.x, left.z), b: SIMD2(right.x, right.z), length: f.width,
                                fraction: counted > 0 ? Float(covered) / Float(counted) : 1))
         }
         let floor = floorCells(room: room, cams: frames.map(Cam.init), around: camPos, occluders: WallElevations.Occluders(room))
@@ -210,9 +225,13 @@ enum Coverage {
         let total = walls.reduce(Float(0)) { $0 + $1.length }
         let overall = total > 0 ? walls.reduce(Float(0)) { $0 + $1.fraction * $1.length } / total : 0
         var hint: String?
-        if let worst = walls.filter({ $0.length > 0.6 && $0.fraction < 0.85 }).min(by: { $0.fraction < $1.fraction }) {
-            hint = "Fill in the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)): "
-                + "the 3D scan has gaps there. Go closer, into corners and shelves, until it turns green on the map."
+        let worst = target(walls, prefer: prefer)
+        if let worst {
+            // The pass works spot by spot (StopTracker): send the person to the next spot, near the
+            // wall the mesh hasn't reached. One full turn from the middle of a room left every wall
+            // red at about 36%: the mesh needs the phone closer than that.
+            hint = "Walk toward the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
+                + "(red or orange on the map), stop about a metre from it and turn slowly all the way round."
         } else if let f = floor.fraction, f < floorHintBelow {
             hint = floorHint
         } else if !walls.isEmpty {
@@ -220,7 +239,7 @@ enum Coverage {
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
                                 weakWalls: walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }.count, label: "3D scan",
-                                floorNear: floor.fraction)
+                                floorNear: floor.fraction, target: worst?.key)
     }
 
     private static let floorReach: Float = 2

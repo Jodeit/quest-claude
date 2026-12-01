@@ -291,6 +291,7 @@ struct ScanScreen: View {
     let close: () -> Void
     @State private var flash = false
     @State private var confirmDone = false
+    @State private var confirmFinish3D = false
     @State private var askNext = false
     @State private var askRename = false
     @State private var gray = true
@@ -309,6 +310,9 @@ struct ScanScreen: View {
             if live, let coverage = session.coverage {
                 CoverageMap(snapshot: coverage)
                     .padding()
+                    // Below RoomPlan's own instruction ("Move farther away", top centre), which the
+                    // map covered half of; the photo-real pass has no RoomPlan instructions.
+                    .padding(.top, session.meshPassRunning ? 0 : 64)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -366,6 +370,12 @@ struct ScanScreen: View {
             if !session.serverStatus.isEmpty {
                 Text(session.serverStatus).font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+            }
+            if let note = session.elevationNote, !session.meshPassRunning {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
             }
             if session.savedLooksIncomplete, !session.meshPassRunning, let outline = session.outline {
                 Label(incompleteNote(outline), systemImage: "exclamationmark.triangle.fill")
@@ -466,8 +476,10 @@ struct ScanScreen: View {
             Text("Hold on while RoomPlan tidies up the walls.").font(.caption).foregroundStyle(.secondary)
         case .done where session.meshPassRunning:
             Button {
-                session.recorder?.event("tap", ["button": "Finish detailed 3D"])
-                session.finishMeshPass()
+                let weak = session.coverage?.weakWalls ?? 0
+                session.recorder?.event("tap", ["button": "Finish detailed 3D", "weakWalls": weak])
+                // A session finished at 41% with all four walls red and nothing said: ask, as Done does.
+                if weak > 0 { confirmFinish3D = true } else { session.finishMeshPass() }
             } label: {
                 Label("Finish detailed 3D", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -475,6 +487,13 @@ struct ScanScreen: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .tint(.green)
+            .confirmationDialog(finish3DQuestion, isPresented: $confirmFinish3D, titleVisibility: .visible) {
+                Button("Keep going", role: .cancel) { session.recorder?.event("tap", ["button": "Keep going"]) }
+                Button("Finish anyway") {
+                    session.recorder?.event("tap", ["button": "Finish detailed 3D anyway"])
+                    session.finishMeshPass()
+                }
+            }
         case .done where session.savedLooksIncomplete:
             // A room that doesn't close: scanning it again comes first, not moving on (nor a
             // photo-real pass of half a room). The incomplete scan stays in the library.
@@ -528,7 +547,8 @@ struct ScanScreen: View {
         guard live else { return nil }
         if let text = session.hint ?? session.coverage?.hint { return ScanTip(text) }
         if session.meshPassRunning {
-            return ScanTip("Sweep slowly at chest height; go close to shelves and anything you'll want to measure.",
+            // The same job the spot ring and its hints then walk through: spot by spot.
+            return ScanTip("Stand still about a metre from a wall and turn slowly all the way round. The ring shows how far.",
                            symbol: "cube.transparent", tint: .cyan)
         }
         // Not at the very start: RoomPlan shows its own "Move device to start" coaching then, and two
@@ -563,6 +583,12 @@ struct ScanScreen: View {
                 + "\(n == 1 ? "its" : "their") elevation\(n == 1 ? "" : "s") will have gray gaps.")
         }
         return parts.joined(separator: " ")
+    }
+
+    private var finish3DQuestion: String {
+        let n = session.coverage?.weakWalls ?? 0
+        return "\(n) wall\(n == 1 ? " is" : "s are") still red or orange on the map: the detailed 3D will have holes "
+            + "there. Stopping at a spot about a metre from \(n == 1 ? "it" : "each") fills them in."
     }
 
     private func incompleteNote(_ o: Outline.Check) -> String {

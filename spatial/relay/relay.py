@@ -163,10 +163,18 @@ def append_events(sid: str, events: list) -> int:
     def go(q):
         _touch(q, sid)
         now = time.time()
+        kept = 0
         for i, e in enumerate(good):
+            # The app re-sends a batch when a send looked failed but had landed (a timeout, or the
+            # app closing mid-send): an event already here, same time, kind and fields, is skipped.
+            body = json.dumps(e, separators=(",", ":"), sort_keys=True)
+            if q("SELECT 1 FROM fb_events WHERE session = ? AND t = ? AND kind = ? AND body = ?",
+                 (sid, float(e["t"]), e["kind"], body)).fetchone():
+                continue
             q("INSERT INTO fb_events (session, t, kind, received, body) VALUES (?, ?, ?, ?, ?)",
-              (sid, float(e["t"]), e["kind"], now + i * 1e-6, json.dumps(e, separators=(",", ":"))))
-        return len(good)
+              (sid, float(e["t"]), e["kind"], now + i * 1e-6, body))
+            kept += 1
+        return kept
 
     return db().run(go)
 

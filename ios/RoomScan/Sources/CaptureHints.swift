@@ -149,6 +149,9 @@ struct StopTracker {
     private var offLevel = 0
     private var tiltHintShown = false
     private var tiltHintUntil: TimeInterval = 0
+    /// What each spot had when it was left. A feedback session showed a step off the spot (easy while
+    /// turning) starting the turn again from 8% on coming back; now it carries on where it was.
+    private var progressAt: [Int: (sectors: Set<Int>, up: Bool, down: Bool)] = [:]
 
     static let sectorCount = 12
     static let levelLimit: Float = 35 * Float.pi / 180
@@ -172,9 +175,11 @@ struct StopTracker {
         endStop()
         anchor = nil
         stopSpots = []
+        progressAt = [:]
     }
 
     mutating func endStop() {
+        if inStop { progressAt[stopId] = (sectors, sweptUp, sweptDown) }
         inStop = false
         sectors = Set<Int>()
         sweptUp = false
@@ -209,6 +214,12 @@ struct StopTracker {
             let here = SIMD2(a.x, a.z)
             if let back = stopSpots.first(where: { simd_distance($0.at, here) < 0.6 }) {
                 stopId = back.id
+                if let had = progressAt[back.id] {
+                    sectors = had.sectors
+                    sweptUp = had.up
+                    sweptDown = had.down
+                    tiltHintShown = true  // said already, at the first visit
+                }
             } else {
                 stopId = (stopSpots.map(\.id).max() ?? 0) + 1
                 stopSpots.append((stopId, here))
@@ -237,7 +248,9 @@ struct StopTracker {
     /// What to say now, or nil when not at a stop.
     func message(time: TimeInterval) -> String? {
         guard inStop else { return nil }
-        if complete { return "Good. Walk to the next spot, about 4 steps" }
+        // A finished spot says nothing: the coverage hint then says where the next spot should be
+        // (toward the wall the mesh hasn't reached), and the ring shows this one done.
+        if complete { return nil }
         if turned {
             let missing = [sweptDown ? nil : "down at the floor round your feet", sweptUp ? nil : "up at the ceiling"]
                 .compactMap { $0 }.joined(separator: " and ")

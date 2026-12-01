@@ -145,3 +145,11 @@ def test_prune_keeps_the_newest(relay, monkeypatch):
     for i in range(4):
         relay.append_events(f"s{i}", [{"t": 0, "kind": "start"}])
     assert [s["session_id"] for s in relay.list_sessions()] == ["s3", "s2"]
+
+
+def test_a_resent_batch_is_kept_once(relay):
+    """The app re-sends a batch whose send looked failed; its keys can come in another order."""
+    batch = [{"t": 1.0, "kind": "tap", "button": "Close"}, {"t": 1.5, "kind": "end", "screens": 3, "notes": 0}]
+    assert relay.append_events("s", batch) == 2
+    assert relay.append_events("s", [{"notes": 0, "screens": 3, "kind": "end", "t": 1.5}, {"t": 2.0, "kind": "x"}]) == 1
+    assert [e["kind"] for e in relay.events_of("s")] == ["tap", "end", "x"]
