@@ -528,6 +528,7 @@ final class ScanSession: ObservableObject, Identifiable {
             recorder?.event("error", ["where": "RoomPlan", "message": error.localizedDescription])
             phase = .failed(error.localizedDescription)
         case let .success(room):
+            recorder?.event("processed", [:])  // RoomPlan's part of "Processing" ends here
             counts = Counts(room)
             setOutline(room)
             Task { await saveAndSend(room) }
@@ -545,20 +546,7 @@ final class ScanSession: ObservableObject, Identifiable {
             phase = .failed("Couldn't save the scan: \(error.localizedDescription)")
             return
         }
-        if client != nil {
-            while sending { try? await Task.sleep(nanoseconds: 100_000_000) }  // let a live send land first
-            serverStatus = "Sending…"
-            do {
-                try await send(body, live: false)
-                saved.serverScanID = serverScanID
-                saved.uploadError = nil
-                serverStatus = "Sent to the server."  // its id is on the saved scan, for whoever needs it
-            } catch {
-                saved.uploadError = error.localizedDescription
-                serverStatus = "Saved here; sending failed: \(error.localizedDescription)"
-            }
-            library.update(saved)
-        }
+        recorder?.event("saved", [:])
         // ARKit's world map, for placing follow-ups in this room later (it usually arrives within a
         // second of Done, well before RoomPlan has finished processing; wait briefly if not).
         for _ in 0..<20 where controller.worldMap == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
@@ -574,6 +562,35 @@ final class ScanSession: ObservableObject, Identifiable {
         checklist = buildChecklist(saved)
         roomsSaved += 1
         phase = .done(saved)
+        // The upload goes on behind the saved room: a session sat 47 s on "Sending…" before it timed out,
+        // with the room saved on the phone all along. Detailing and the next room don't need it.
+        if client != nil {
+            let id = saved.id
+            Task {
+                while sending { try? await Task.sleep(nanoseconds: 100_000_000) }  // let a live send land first
+                sending = true  // a next room's live sends wait for this one
+                serverStatus = "Sending to the server…"
+                let began = Date()
+                var error: String?
+                do { try await send(body, live: false) } catch let e { error = e.localizedDescription }
+                let sentAs = serverScanID
+                sending = false
+                // Moved on to a next room meanwhile: it gets its own id on the server, not this room's.
+                if !phase.isDone { serverScanID = nil; pump() }
+                recorder?.event(error == nil ? "sent" : "send failed",
+                                ["seconds": (Date().timeIntervalSince(began) * 10).rounded() / 10, "bytes": body.count]
+                                    .merging(error.map { ["error": $0] } ?? [:]) { a, _ in a })
+                if var s = library.scans.first(where: { $0.id == id }) {
+                    s.serverScanID = error == nil ? sentAs : s.serverScanID
+                    s.uploadError = error
+                    library.update(s)
+                }
+                // Only while it's still about this room (the next one has its own status).
+                if case let .done(now) = phase, now.id == id, !meshPassRunning {
+                    serverStatus = error.map { "Saved here; sending failed: \($0)" } ?? "Sent to the server."
+                }
+            }
+        }
         // The wall elevations come after the room shows as saved: a feedback session spent 28 s on
         // "Processing" for them, with the caption blaming RoomPlan. The upload doesn't need them.
         if !controller.keyframes.isEmpty { await makeElevations(saved, room: room) }

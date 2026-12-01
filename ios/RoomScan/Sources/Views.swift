@@ -1002,6 +1002,8 @@ struct SettingsView: View {
 /// hold-to-talk button; what's heard shows beside it as it's said.
 struct FeedbackControls: View {
     @ObservedObject var recorder: FeedbackRecorder
+    @State private var pressedAt = Date.distantPast
+    @State private var endingTap = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -1033,11 +1035,26 @@ struct FeedbackControls: View {
                 .background(recorder.listening ? AnyShapeStyle(Color.red) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
                 .scaleEffect(recorder.listening ? 1.12 : 1)
                 .animation(.snappy, value: recorder.listening)
+                // Hold to talk, or tap to start and tap again to stop: a session had five taps in a row
+                // come out as empty notes (0.1-0.7 s) before one was held long enough.
                 .onLongPressGesture(minimumDuration: 0.05, maximumDistance: 80, perform: {}, onPressingChanged: { pressing in
-                    if pressing { recorder.beginNote() } else { recorder.endNote() }
+                    if pressing {
+                        if recorder.listening {
+                            // A tap while a tapped note runs ends it.
+                            recorder.endNote()
+                            endingTap = true
+                        } else {
+                            recorder.beginNote()
+                            pressedAt = Date()
+                        }
+                    } else {
+                        if endingTap { endingTap = false; return }
+                        // A quick tap leaves it listening until the next tap; a hold ends on release.
+                        if Date().timeIntervalSince(pressedAt) >= 0.5 { recorder.endNote() }
+                    }
                 })
                 .sensoryFeedback(.start, trigger: recorder.listening) { _, new in new }
-                .accessibilityLabel("Hold to say what you think")
+                .accessibilityLabel(recorder.listening ? "Tap to stop" : "Tap or hold to say what you think")
                 .accessibilityHint("Recorded with the screen at this moment, for feedback")
         }
     }
