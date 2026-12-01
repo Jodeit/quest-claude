@@ -98,7 +98,7 @@ final class ScanSession: ObservableObject, Identifiable {
     init(name: String, settings: ServerSettings, library: ScanLibrary) {
         self.name = name
         self.library = library
-        recorder = settings.recordFeedback ? FeedbackRecorder(room: name) : nil
+        recorder = settings.recordFeedback ? FeedbackRecorder(room: name, client: settings.client) : nil
         client = settings.client
         live = settings.liveUpdates && client != nil
         serverStatus = client == nil ? "No server set: the scan stays on this phone."

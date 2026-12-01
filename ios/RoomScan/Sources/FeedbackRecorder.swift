@@ -16,6 +16,11 @@ import UIKit
 /// - screens/<t>.jpg: the app's own screen about once a second (iOS asks once to allow it; with a
 ///   no the rest is still recorded).
 /// - notes/<t>.m4a: each hold-to-talk note.
+///
+/// With a roomscan server set, the session also streams there as it records (timeline lines every
+/// couple of seconds, screens and notes as they're made), where a Claude connected to the server can
+/// follow it (feedback_timeline, feedback_screen). The local copy is always complete; what doesn't
+/// reach the server (no network) stays queued, and old screens are let go if the queue grows.
 @MainActor
 final class FeedbackRecorder: ObservableObject {
     static var root: URL {
@@ -36,8 +41,17 @@ final class FeedbackRecorder: ObservableObject {
     @Published private(set) var noteCount = 0
     private let screens = ScreenGrabber()
     private var note: VoiceNote?
+    private let client: ServerClient?
+    private var outbox: [[String: Any]] = []
+    private var files: [(kind: String, name: String)] = []
+    private var liveTask: Task<Void, Never>?
+    /// Streaming to the server: nil without one, true while sends get through.
+    @Published private(set) var live: Bool?
 
-    init(room: String) {
+    var sessionID: String { folder.lastPathComponent }
+
+    init(room: String, client: ServerClient? = nil) {
+        self.client = client
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let safe = room.replacingOccurrences(of: "[^A-Za-z0-9]+", with: "-", options: .regularExpression)
@@ -49,6 +63,15 @@ final class FeedbackRecorder: ObservableObject {
         fm.createFile(atPath: url.path, contents: nil)
         log = try? FileHandle(forWritingTo: url)
         let info = Bundle.main.infoDictionary ?? [:]
+        if client != nil {
+            live = false
+            liveTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    await self?.flush()
+                }
+            }
+        }
         event("start", ["room": room, "device": Self.model(), "ios": UIDevice.current.systemVersion,
                         "app": "\(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))",
                         "screen": "\(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height))"])
@@ -64,6 +87,49 @@ final class FeedbackRecorder: ObservableObject {
         guard JSONSerialization.isValidJSONObject(line),
               let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
         log?.write(data + Data("\n".utf8))
+        if client != nil {
+            outbox.append(line)
+            if outbox.count > 5000 { outbox.removeFirst(outbox.count - 5000) }
+        }
+    }
+
+    /// Sends what's waiting: the timeline lines, then a few files (screens, newest kept when behind).
+    private func flush() async {
+        guard let client else { return }
+        if !outbox.isEmpty {
+            let batch = outbox
+            outbox = []
+            do {
+                try await client.feedbackEvents(sessionID, batch)
+                live = true
+            } catch {
+                outbox = batch + outbox
+                live = false
+                return
+            }
+        }
+        // Screens arrive once a second; when the network falls behind, the oldest go unsent (they're
+        // still in the local session and its zip).
+        let screens = files.filter { $0.kind == "screens" }
+        if screens.count > 30 {
+            let drop = Set(screens.prefix(screens.count - 30).map(\.name))
+            files.removeAll { $0.kind == "screens" && drop.contains($0.name) }
+        }
+        for _ in 0..<4 {
+            guard let f = files.first,
+                  let data = try? Data(contentsOf: folder.appendingPathComponent(f.kind).appendingPathComponent(f.name)) else {
+                if !files.isEmpty { files.removeFirst() }
+                continue
+            }
+            do {
+                try await client.feedbackFile(sessionID, kind: f.kind, name: f.name, data: data)
+                files.removeFirst()
+                live = true
+            } catch {
+                live = false
+                return
+            }
+        }
     }
 
     // MARK: what the app was doing (only changes are written)
@@ -107,6 +173,7 @@ final class FeedbackRecorder: ObservableObject {
                 switch result {
                 case let .saved(file, t):
                     self.screenCount += 1
+                    if self.client != nil { self.files.append(("screens", file)) }
                     self.event("screen", ["file": "screens/\(file)", "at": t])
                 case let .started(ok, error):
                     self.screensAllowed = ok
@@ -147,6 +214,7 @@ final class FeedbackRecorder: ObservableObject {
         Task {
             let result = await n.finish()
             noteCount += 1
+            if client != nil { files.insert(("notes", file), at: 0) }  // notes before screens
             event("note", ["text": result.text, "file": "notes/\(file)", "seconds": (result.seconds * 10).rounded() / 10])
             heard = ""
         }
@@ -160,6 +228,17 @@ final class FeedbackRecorder: ObservableObject {
         event("end", ["screens": screenCount, "notes": noteCount])
         try? log?.close()
         log = nil
+        // One last send of what's waiting (the note just finished may still be writing its words).
+        liveTask?.cancel()
+        if client != nil {
+            Task { [self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                for _ in 0..<10 where !outbox.isEmpty || !files.isEmpty {
+                    await flush()
+                    if live == false { break }
+                }
+            }
+        }
     }
 
     /// The finished sessions, newest first.

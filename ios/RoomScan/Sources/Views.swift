@@ -754,8 +754,9 @@ struct SettingsView: View {
                     Toggle("Record feedback sessions", isOn: $settings.recordFeedback)
                 } footer: {
                     Text("Each scan also records what you saw (the app's screen, about once a second), what the app did "
-                         + "and what you say with the microphone button, on one timeline. Share a session from the "
-                         + "home screen to show what worked and what didn't. Stays on this phone until you share it.")
+                         + "and what you say with the microphone button, on one timeline. With the server set, it streams "
+                         + "there as you go, for a Claude connected to it to follow; it's also kept on this phone to share "
+                         + "from the home screen.")
                 }
                 Section {
                     Toggle("Send while scanning", isOn: $settings.liveUpdates)
@@ -805,6 +806,13 @@ struct FeedbackControls: View {
                 Image(systemName: "record.circle").foregroundStyle(.red).symbolEffect(.pulse)
                 Text(recorder.screensAllowed == false ? "REC · no screen" : "REC \(recorder.screenCount)")
                     .font(.caption2.weight(.bold).monospacedDigit())
+                if let live = recorder.live {
+                    // Streaming to the roomscan server: green while sends get through.
+                    Image(systemName: live ? "dot.radiowaves.left.and.right" : "wifi.exclamationmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(live ? .green : .orange)
+                        .accessibilityLabel(live ? "Streaming to the server" : "Not reaching the server; saved on the phone")
+                }
             }
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(.ultraThinMaterial, in: Capsule())

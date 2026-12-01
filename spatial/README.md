@@ -50,6 +50,9 @@ except `GET /health` needs `Authorization: Bearer <token>`.
 | `GET /scans` | The scans stored here |
 | `POST /scans?name=Lounge` | Upload a RoomPlan export (JSON body); add `&stage=live` while still scanning |
 | `PUT /scans/<id>` | A newer capture of the same scan (`?stage=live` while scanning, none for the final one; `?name=` renames it) |
+| `POST /feedback/<id>/events` | Feedback session timeline lines from the app (a JSON array) |
+| `PUT /feedback/<id>/screens/<t>.jpg`, `.../notes/<t>.m4a` | A session's screens and spoken notes |
+| `GET /feedback` | The feedback sessions here |
 | `GET /scans/<id>/model.ifc` | Download the last built model |
 | `GET /health` | Liveness, no token |
 
@@ -157,3 +160,12 @@ python -m roomscan sample samples/living-room.json   # regenerate the sample
 
 The tests check geometry against the sample room's known layout, run every tool through an
 in-process MCP client, and the HTTP token and upload paths.
+
+## Feedback sessions (the app's UX)
+
+With **Record feedback sessions** on in RoomScan, each scan streams a timeline here (under
+`~/.local/share/roomscan/feedback/`): the app's screen about once a second, phases, hints and how
+long they stayed, coverage, taps, errors, and spoken notes transcribed on the phone. A Claude
+connected to the server follows it with `list_feedback_sessions`, `feedback_timeline` (pass
+`since` = the last `last_t`), `feedback_screen` (the screen at a moment) and `feedback_review` (one
+HTML page). `scripts/feedback_review.py` makes the same page from a session the app shared as a .zip.

@@ -19,6 +19,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 
 from . import edits as E
 from .ifc import build_ifc as _build_model, count, validate
+from .feedback import FeedbackNotFound, FeedbackStore, build_review, load as load_feedback, summary as feedback_summary
 from .store import ScanNotFound, Store
 from .summary import plan_png, plan_svg, summarise
 
@@ -39,6 +40,10 @@ Typical flow:
 
 The scan sees only the room side of each wall: wall thickness is a default (0.15 m) unless set.
 Element ids (wall-1, door-1, sofa-1, space-1, added-1) are stable across edits and rebuilds.
+
+Feedback sessions are about the RoomScan app itself, not the room: list_feedback_sessions, then
+feedback_timeline (pass `since` = the last `last_t` to follow one live) and feedback_screen to see
+the app's screen at a moment. Notes are what the person said, at that moment: start from those.
 """
 
 
@@ -298,6 +303,60 @@ def make_server(store: Store, public_url: str | None = None) -> MCPServer:
 
     # ------------------------------------------------------------ resources
 
+    # ------------------------------------------------------------ feedback sessions (the app's UX, not the room)
+
+    fb = FeedbackStore(store.home)
+
+    @mcp.tool()
+    def list_feedback_sessions() -> list[dict[str, Any]]:
+        """Feedback sessions from the RoomScan app, newest first: what the person scanning saw, what the
+        app did and what they said, streamed here while they record (`ended` is false until they close
+        the scan). For improving the app's UX, not the room. Read one with feedback_timeline."""
+        return fb.list()
+
+    @mcp.tool()
+    def feedback_timeline(session_id: str, since: float = 0, kinds: list[str] | None = None, limit: int = 300) -> dict[str, Any]:
+        """A feedback session's timeline from `since` seconds (pass the last `last_t` to follow a live one):
+        events with `t` seconds and `kind` (phase, hint, coverage, stop, tap, photo, note, error, ...;
+        screen events left out unless asked for in `kinds`), plus a summary: length, hints by time on
+        screen, taps, the last coverage and every note (what they said, transcribed on the phone).
+        feedback_screen shows the screen at any moment."""
+        try:
+            ev = load_feedback(fb.dir(session_id))
+        except FeedbackNotFound as e:
+            return {"error": str(e)}
+        sel = [e for e in ev if e["t"] >= since and ((e["kind"] in kinds) if kinds else e["kind"] != "screen")]
+        s = feedback_summary(ev)
+        return dict(summary=dict(seconds=s["seconds"], start=s["start"], hints=s["hints"], taps=s["taps"],
+                                 coverage=s["coverage"], notes=s["notes"], errors=s["errors"],
+                                 screens=sum(1 for e in ev if e["kind"] == "screen"),
+                                 ended=any(e["kind"] == "end" for e in ev)),
+                    events=sel[-max(1, limit):], last_t=max((e["t"] for e in ev), default=0))
+
+    @mcp.tool()
+    def feedback_screen(session_id: str, t: float | None = None) -> Image | str:
+        """The app's screen in a feedback session at `t` seconds (the last one saved at or before it;
+        the latest without `t`), as the person scanning saw it."""
+        try:
+            d = fb.dir(session_id)
+        except FeedbackNotFound as e:
+            return str(e)
+        shots = sorted(((float(p.stem), p) for p in (d / "screens").glob("*.jpg")), key=lambda x: x[0])
+        if not shots:
+            return "No screens in this session (screen capture was refused, or none has arrived yet)."
+        pick = [x for x in shots if t is None or x[0] <= t + 0.05] or shots[:1]
+        return Image(data=pick[-1][1].read_bytes(), format="jpeg")
+
+    @mcp.tool()
+    def feedback_review(session_id: str) -> dict[str, Any]:
+        """Writes a feedback session as one HTML page (summary, then each moment's events beside the
+        screen then, notes highlighted) in the session's folder; returns its path."""
+        try:
+            d = fb.dir(session_id)
+        except FeedbackNotFound as e:
+            return {"error": str(e)}
+        return {"path": str(build_review(d, d / "review.html"))}
+
     @mcp.resource("scans://index", mime_type="application/json", description="The scans stored here")
     def scans_index() -> str:
         return json.dumps(store.list())
@@ -355,6 +414,31 @@ def make_server(store: Store, public_url: str | None = None) -> MCPServer:
         except Exception:
             pass
         return JSONResponse({"scan_id": scan_id, "stage": meta["stage"], "updates": meta["updates"]})
+
+    @mcp.custom_route("/feedback", methods=["GET"])
+    async def feedback_list(_: Request) -> Response:
+        return JSONResponse({"sessions": fb.list()})
+
+    @mcp.custom_route("/feedback/{sid}/events", methods=["POST"])
+    async def feedback_events(request: Request) -> Response:
+        """Timeline lines from the app as it records: a JSON array of events (or {"events": [...]})."""
+        try:
+            body = await request.json()
+            events = body.get("events", []) if isinstance(body, dict) else body
+            n = fb.append(request.path_params["sid"], events if isinstance(events, list) else [])
+        except (FeedbackNotFound, ValueError) as ex:
+            return JSONResponse({"error": str(ex)}, status_code=400)
+        return JSONResponse({"kept": n})
+
+    @mcp.custom_route("/feedback/{sid}/{kind}/{name}", methods=["PUT"])
+    async def feedback_file(request: Request) -> Response:
+        """A screen (screens/<t>.jpg) or a spoken note (notes/<t>.m4a) from the app."""
+        pp = request.path_params
+        try:
+            path = fb.put(pp["sid"], pp["kind"], pp["name"], await request.body())
+        except (FeedbackNotFound, ValueError) as ex:
+            return JSONResponse({"error": str(ex)}, status_code=400)
+        return JSONResponse({"stored": path})
 
     @mcp.custom_route("/scans/{scan_id}/model.ifc", methods=["GET"])
     async def download(request: Request) -> Response:

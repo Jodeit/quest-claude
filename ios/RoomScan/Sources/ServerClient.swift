@@ -70,6 +70,20 @@ struct ServerClient {
         return id
     }
 
+    /// Feedback session timeline lines, as the app records them (POST /feedback/<id>/events).
+    func feedbackEvents(_ session: String, _ events: [[String: Any]]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: events)
+        _ = try await send(request("feedback/\(session)/events", method: "POST", body: body))
+    }
+
+    /// A feedback session's screen or spoken note (PUT /feedback/<id>/screens|notes/<file>).
+    func feedbackFile(_ session: String, kind: String, name: String, data: Data) async throws {
+        var r = request("feedback/\(session)/\(kind)/\(name)", method: "PUT")
+        r.httpBody = data
+        r.setValue(kind == "screens" ? "image/jpeg" : "audio/mp4", forHTTPHeaderField: "Content-Type")
+        _ = try await send(r)
+    }
+
     /// Replace a scan's capture with a newer one of the same room; a name renames it (servers from
     /// before renaming ignore it).
     func update(_ scanID: String, _ capture: Data, live: Bool, name: String? = nil) async throws {

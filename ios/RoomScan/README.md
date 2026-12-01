@@ -165,8 +165,11 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   what you think; it's transcribed on the phone and pinned to that moment, with the audio kept. The
   home screen lists sessions to **Share** as a .zip; `scripts/feedback_review.py session.zip` turns
   one into a page to read: each moment's events beside the screen then, notes highlighted, and a
-  summary (hints by time on screen, taps, coverage at the end). Streaming sessions live to the
-  roomscan server comes later.
+  summary (hints by time on screen, taps, coverage at the end). With the server set, a session also
+  streams there as it records (timeline lines every 2 s, screens and notes as they're made; a
+  green signal by REC while sends get through, orange while they don't, queued meanwhile), so a
+  Claude connected to the server can follow it live with `list_feedback_sessions`,
+  `feedback_timeline` (pass `since`) and `feedback_screen`.
 - **Sending a scan:** **More → Share scan bundle** zips the scan's folder (scan, photos, frames,
   elevations, PDF, products, names) to send on, e.g. into a Claude chat to look at what went wrong.
 - **Spot names:** **More → Name spots…** lists every object and wall as labelled on the plan
