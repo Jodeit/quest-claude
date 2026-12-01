@@ -169,12 +169,14 @@ enum Coverage {
     }
 
     /// For the photo-real pass: how much of each RoomPlan wall the LiDAR mesh has reached, on a 10 cm
-    /// grid (a cell counts once a mesh vertex lies within 6 cm of the wall there; doors, windows and
-    /// openings left out). On a real scan the closet walls came out 66-83% covered while the main walls
-    /// were 86-100%: this is what points the scanner back at them. `points` in RoomPlan's coordinates.
-    /// The floor around the phone is judged from the kept photos (`frames`), as in `compute`.
-    static func fromMesh(room: CapturedRoom, points: [SIMD3<Float>], frames: [Keyframe], camera: simd_float4x4,
-                         target prefer: UUID? = nil) -> CoverageSnapshot {
+    /// grid (a cell counts once a mesh vertex lies within 6 cm of the wall there, or a triangle lying
+    /// within 6 cm of it covers the cell's centre; doors, windows and openings left out). On a real
+    /// scan the closet walls came out 66-83% covered while the main walls were 86-100%: this is what
+    /// points the scanner back at them. `points` (and `faces`, three indices into them per triangle)
+    /// in RoomPlan's coordinates. The floor around the phone is judged from the kept photos
+    /// (`frames`), as in `compute`.
+    static func fromMesh(room: CapturedRoom, points: [SIMD3<Float>], faces: [UInt32] = [], frames: [Keyframe],
+                         camera: simd_float4x4, target prefer: UUID? = nil) -> CoverageSnapshot {
         let camPos = simd_make_float3(camera.columns.3)
         let flatCam = SIMD2(camPos.x, camPos.z)
         var heading = SIMD2(-camera.columns.2.x, -camera.columns.2.z)
@@ -197,6 +199,43 @@ enum Coverage {
                     let l = f.local(p)
                     guard l.u >= 0, l.u < f.width, l.v >= 0, l.v < f.height else { continue }
                     hit[Swift.min(nv - 1, Int(l.v / step)) * nu + Swift.min(nu - 1, Int(l.u / step))] = true
+                }
+            }
+            // And the triangles lying on the wall, over every cell they cover. ARKit meshes a flat wall
+            // with big triangles and few vertices, so vertices alone left most cells of a fully meshed
+            // wall empty: a feedback session stalled at about 40% after three complete spots.
+            if !faces.isEmpty {
+                points.withUnsafeBufferPointer { P in
+                    faces.withUnsafeBufferPointer { F in
+                        var t = 0
+                        while t + 2 < F.count {
+                            let i0 = Int(F[t]), i1 = Int(F[t + 1]), i2 = Int(F[t + 2])
+                            t += 3
+                            guard i0 < P.count, i1 < P.count, i2 < P.count else { continue }
+                            let p0 = P[i0], p1 = P[i1], p2 = P[i2]
+                            guard abs(simd_dot(p0, n) - offset) < 0.06, abs(simd_dot(p1, n) - offset) < 0.06,
+                                  abs(simd_dot(p2, n) - offset) < 0.06 else { continue }
+                            let a = f.local(p0), b = f.local(p1), c = f.local(p2)
+                            let a2 = SIMD2(a.u, a.v), b2 = SIMD2(b.u, b.v), c2 = SIMD2(c.u, c.v)
+                            let lo = simd_min(a2, simd_min(b2, c2)), hi = simd_max(a2, simd_max(b2, c2))
+                            let cu0 = Swift.max(0, Int(floor(lo.x / step))), cu1 = Swift.min(nu - 1, Int(floor(hi.x / step)))
+                            let cv0 = Swift.max(0, Int(floor(lo.y / step))), cv1 = Swift.min(nv - 1, Int(floor(hi.y / step)))
+                            guard cu0 <= cu1, cv0 <= cv1 else { continue }
+                            func edge(_ p: SIMD2<Float>, _ q: SIMD2<Float>, _ r: SIMD2<Float>) -> Float {
+                                (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+                            }
+                            let area = edge(a2, b2, c2)
+                            guard abs(area) > 1e-8 else { continue }
+                            for cv in cv0...cv1 {
+                                for cu in cu0...cu1 {
+                                    let m = SIMD2((Float(cu) + 0.5) * step, (Float(cv) + 0.5) * step)
+                                    let w0 = edge(b2, c2, m), w1 = edge(c2, a2, m), w2 = edge(a2, b2, m)
+                                    let inside = area > 0 ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0)
+                                    if inside { hit[cv * nu + cu] = true }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // The doors, windows and openings in this wall, once per wall rather than per cell.

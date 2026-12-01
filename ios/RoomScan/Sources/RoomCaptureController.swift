@@ -433,9 +433,12 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
                 let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
                 let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max() ?? floorY + 2.4
                 let dy = m.levelOffset(floorY: floorY, ceilingY: ceilingY)
-                let stride = Swift.max(1, m.positions.count / 120_000)
-                let points = Swift.stride(from: 0, to: m.positions.count, by: stride).map { m.positions[$0] + SIMD3<Float>(0, dy, 0) }
-                return Coverage.fromMesh(room: room, points: points, frames: frames, camera: pose, target: target)
+                // Every vertex and triangle: thinning the vertices to 120k (as this did) thinned them
+                // more the bigger the mesh grew, so coverage fell as the person scanned more.
+                let lift = SIMD3<Float>(0, dy, 0)
+                let points = m.positions.map { $0 + lift }
+                return Coverage.fromMesh(room: room, points: points, faces: m.faces, frames: frames, camera: pose,
+                                         target: target)
             }.value
             computingCoverage = false
             if meshPass, let snapshot {
