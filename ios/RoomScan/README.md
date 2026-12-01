@@ -66,9 +66,9 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   products; the home list gets a **Home plan**: every room in place on one page, with names and
   floor areas, and **Home 3D**: the dollhouse of every room together. Walk between rooms with the phone up; covering the camera or a long pause can lose
   tracking.
-- **Photo-real 3D:** RoomPlan's boxes and flat walls can't look real: anything with depth smears
+- **Detailed 3D** (the photo-real pass): RoomPlan's boxes and flat walls can't look real: anything with depth smears
   across what's behind it. The app keeps ARKit's LiDAR mesh (the room's real surface shape) when the
-  session has one, and after a room is saved, **Photo-real pass** keeps the camera going in ARKit's
+  session has one, and after a room is saved, **Detailed 3D** keeps the camera going in ARKit's
   mesh mode, drawing the mesh over the camera as it builds, while frames are kept as before.
   Starting ARKit's mesh mode moves the world origin (3.5 m on the first try), so the phone's pose
   just before and after the switch moves everything back, and the mesh is then fitted onto

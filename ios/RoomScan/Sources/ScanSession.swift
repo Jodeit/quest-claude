@@ -61,6 +61,9 @@ final class ScanSession: ObservableObject, Identifiable {
     let homeID = UUID().uuidString
     @Published private(set) var roomsSaved = 0
     @Published private(set) var meshPassRunning = false
+    /// Ten seconds into a room with no wall found yet: time for our own first-step tip (before that,
+    /// RoomPlan's coaching is on screen and says it).
+    @Published private(set) var slowStart = false
     let controller = RoomCaptureController()
 
     @Published private(set) var phase: Phase = .scanning {
@@ -129,6 +132,17 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
         }
+        armSlowStart()
+    }
+
+    private func armSlowStart() {
+        slowStart = false
+        let started = startedAt
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard let self, self.startedAt == started, self.phase == .scanning, self.counts.walls == 0 else { return }
+            self.slowStart = true
+        }
     }
 
     /// Scans start with a made-up name, one tap from the home screen; this names the room while
@@ -172,6 +186,7 @@ final class ScanSession: ObservableObject, Identifiable {
         serverStatus = client == nil ? "No server set: the scan stays on this phone."
             : live ? "Live: waiting for the first walls…" : "Will send to the server when done."
         phase = .scanning
+        armSlowStart()
         controller.startNextRoom()
     }
 
@@ -183,7 +198,7 @@ final class ScanSession: ObservableObject, Identifiable {
             meshPassRunning = true
             previews = []
             coverage = nil  // the pass reports its own, from the mesh
-            serverStatus = "Photo-real pass: sweep the room slowly, close to things you care about, until the "
+            serverStatus = "Detailed 3D: sweep the room slowly, close to things you care about, until the "
                 + "blue mesh covers them. Then tap Finish."
         } else {
             serverStatus = "This device can't build a LiDAR mesh."
@@ -202,7 +217,7 @@ final class ScanSession: ObservableObject, Identifiable {
         let known = Set(library.keyframes(for: saved).map { $0.0.file })
         let frames = controller.keyframes.filter { $0.0.file.hasPrefix("M") && !known.contains($0.0.file) }
         library.addMesh(mesh, frames: frames, to: saved)
-        serverStatus = "Photo-real model saved: \(mesh.triangleCount) triangles, \(frames.count) more frames. Open 3D."
+        serverStatus = "Detailed 3D saved: \(mesh.triangleCount) triangles, \(frames.count) more frames. Open 3D."
         let current = library.scans.first { $0.id == saved.id } ?? saved
         checklist = buildChecklist(current)  // the mesh may have confirmed more shelf edges
         let all = controller.keyframes

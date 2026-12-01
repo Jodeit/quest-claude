@@ -163,7 +163,7 @@ struct ScanRow: View {
             }
             Text("\(scan.walls) walls · \(scan.doors) doors · \(scan.windows) windows · \(scan.objects) objects"
                  + (scan.photos.map { " · \($0) photo\($0 == 1 ? "" : "s")" } ?? "")
-                 + (scan.meshTriangles != nil ? " · photo-real 3D" : ""))
+                 + (scan.meshTriangles != nil ? " · detailed 3D" : ""))
                 .font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 if scan.uploaded {
@@ -466,10 +466,10 @@ struct ScanScreen: View {
             Text("Hold on while RoomPlan tidies up the walls.").font(.caption).foregroundStyle(.secondary)
         case .done where session.meshPassRunning:
             Button {
-                session.recorder?.event("tap", ["button": "Finish photo-real pass"])
+                session.recorder?.event("tap", ["button": "Finish detailed 3D"])
                 session.finishMeshPass()
             } label: {
-                Label("Finish photo-real pass", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity)
+                Label("Finish detailed 3D", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
@@ -504,10 +504,11 @@ struct ScanScreen: View {
                     close()
                 }.buttonStyle(.bordered)
                 Button {
-                    session.recorder?.event("tap", ["button": "Photo-real"])
+                    session.recorder?.event("tap", ["button": "Detailed 3D"])
                     session.startMeshPass()
-                } label: { Label("Photo-real", systemImage: "cube.transparent") }
+                } label: { Label("Detailed 3D", systemImage: "cube.transparent") }
                     .buttonStyle(.bordered)
+                    .accessibilityHint("Walk the room again to capture a detailed, photo-textured 3D model")
                 Button {
                     session.recorder?.event("tap", ["button": "Next room"])
                     nextName = ""
@@ -530,8 +531,10 @@ struct ScanScreen: View {
             return ScanTip("Sweep slowly at chest height; go close to shelves and anything you'll want to measure.",
                            symbol: "cube.transparent", tint: .cyan)
         }
-        if session.counts.walls == 0 {
-            return ScanTip("Point at a wall and walk slowly round the edge of the room. Walls light up as they're found.",
+        // Not at the very start: RoomPlan shows its own "Move device to start" coaching then, and two
+        // sets of instructions at once read as noise. Only if no wall has turned up after a while.
+        if session.counts.walls == 0, session.slowStart {
+            return ScanTip("No walls yet: stand a couple of metres from a wall, point at it, and walk slowly along the edge of the room.",
                            symbol: "figure.walk", tint: .blue)
         }
         return nil
@@ -569,9 +572,9 @@ struct ScanScreen: View {
 
     private var title: String {
         switch session.phase {
-        case .scanning: return session.meshPassRunning ? "Photo-real pass" : session.name
+        case .scanning: return session.meshPassRunning ? "Detailed 3D" : session.name
         case .processing: return "Processing \(session.name)…"
-        case .done: return session.meshPassRunning ? "Photo-real pass" : "Saved \(session.name)"
+        case .done: return session.meshPassRunning ? "Detailed 3D" : "Saved \(session.name)"
         case let .failed(message): return message
         case .cancelled: return "Cancelled"
         }
