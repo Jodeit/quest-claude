@@ -292,6 +292,7 @@ struct ScanScreen: View {
     @State private var flash = false
     @State private var confirmDone = false
     @State private var confirmFinish3D = false
+    @State private var viewing3D: SavedScan?
     @State private var askNext = false
     @State private var askRename = false
     @State private var gray = true
@@ -361,6 +362,7 @@ struct ScanScreen: View {
             Button("Save") { session.rename(to: renameText) }
             Button("Cancel", role: .cancel) {}
         }
+        .fullScreenCover(item: $viewing3D) { scan in DollhouseView(scans: [scan]) }
     }
 
     private var panel: some View {
@@ -522,12 +524,23 @@ struct ScanScreen: View {
                     session.recorder?.event("tap", ["button": "Close"])
                     close()
                 }.buttonStyle(.bordered)
-                Button {
-                    session.recorder?.event("tap", ["button": "Detailed 3D"])
-                    session.startMeshPass()
-                } label: { Label("Detailed 3D", systemImage: "cube.transparent") }
-                    .buttonStyle(.bordered)
-                    .accessibilityHint("Walk the room again to capture a detailed, photo-textured 3D model")
+                if session.savedScan?.meshTriangles != nil {
+                    // Once the pass is done, the result: a session started the pass again 6 s after
+                    // finishing it, apparently looking for it (the status line said "Open 3D", a
+                    // button only the library row had).
+                    Button {
+                        session.recorder?.event("tap", ["button": "View 3D"])
+                        viewing3D = session.savedScan
+                    } label: { Label("View 3D", systemImage: "cube.transparent") }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button {
+                        session.recorder?.event("tap", ["button": "Detailed 3D"])
+                        session.startMeshPass()
+                    } label: { Label("Detailed 3D", systemImage: "cube.transparent") }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Walk the room again to capture a detailed, photo-textured 3D model")
+                }
                 Button {
                     session.recorder?.event("tap", ["button": "Next room"])
                     nextName = ""

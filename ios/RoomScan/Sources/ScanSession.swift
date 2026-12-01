@@ -221,7 +221,7 @@ final class ScanSession: ObservableObject, Identifiable {
         let known = Set(library.keyframes(for: saved).map { $0.0.file })
         let frames = controller.keyframes.filter { $0.0.file.hasPrefix("M") && !known.contains($0.0.file) }
         library.addMesh(mesh, frames: frames, to: saved)
-        serverStatus = "Detailed 3D saved: \(mesh.triangleCount) triangles, \(frames.count) more frames. Open 3D."
+        serverStatus = "Detailed 3D saved: \(mesh.triangleCount) triangles, \(frames.count) more frames."
         let current = library.scans.first { $0.id == saved.id } ?? saved
         checklist = buildChecklist(current)  // the mesh may have confirmed more shelf edges
         let all = controller.keyframes
@@ -327,6 +327,12 @@ final class ScanSession: ObservableObject, Identifiable {
         guard new != outline else { return }
         outline = new
         recorder?.event("outline", ["walls": new.walls, "openEnds": new.openEnds, "closed": new.closed])
+    }
+
+    /// The room just saved, as the library has it now (with its detailed 3D once that pass is done).
+    var savedScan: SavedScan? {
+        guard case let .done(saved) = phase else { return nil }
+        return library.scans.first { $0.id == saved.id } ?? saved
     }
 
     /// The saved room's walls don't close round it: a corner, or a room with a side still missing.

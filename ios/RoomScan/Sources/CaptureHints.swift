@@ -99,15 +99,24 @@ struct CaptureHints {
         context.render(small, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         var sum: Float = 0
+        func luma(_ o: Int) -> Float { 0.299 * Float(px[o]) + 0.587 * Float(px[o + 1]) + 0.114 * Float(px[o + 2]) }
         func skin(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) -> Bool {
             var hits = 0, n = 0
+            var detail: Float = 0, pairs = 0
             for y in y0..<y1 { for x in x0..<x1 {
                 let o = (y * w + x) * 4
                 let r = Int(px[o]), g = Int(px[o + 1]), b = Int(px[o + 2])
                 if r > 120, r - g > 35, abs(g - b) < 30, r - b > 35 { hits += 1 }
                 n += 1
+                if x + 1 < x1 { detail += abs(luma(o + 4) - luma(o)); pairs += 1 }
+                if y + 1 < y1 { detail += abs(luma(o + w * 4) - luma(o)); pairs += 1 }
             } }
-            return n > 0 && Float(hits) / Float(n) > 0.15
+            // A fingertip on the lens is a smooth, out-of-focus blur. Warm things in the room are
+            // skin-coloured too but have edges: an orange painting at the frame's edge set this off
+            // twice in one feedback session, its band averaging about 9-10 levels between neighbouring
+            // pixels here, where a blur averages one or two.
+            let smooth = pairs == 0 || detail / Float(pairs) < 5
+            return n > 0 && Float(hits) / Float(n) > 0.15 && smooth
         }
         for i in Swift.stride(from: 0, to: px.count, by: 4) {
             sum += 0.299 * Float(px[i]) + 0.587 * Float(px[i + 1]) + 0.114 * Float(px[i + 2])
