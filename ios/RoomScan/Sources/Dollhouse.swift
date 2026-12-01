@@ -472,7 +472,8 @@ struct DollhouseView: View {
             let place = FloorPlanPDF.shown(key, library.names(for: scan))
             var shelves = ""
             if let f = library.storageFronts(for: scan).first(where: { $0.0.object == i })?.0, !f.shelves.isEmpty {
-                shelves = "\nShelf openings \(FloorPlanPDF.openingsText(f)) (estimates: check with a tape)"
+                let t = library.measurements(for: scan).confirmed["\(key)|shelf thickness"]
+                shelves = "\nShelf openings \(FloorPlanPDF.openingsText(f, thickness: t)) (estimates: check with a tape)"
             }
             info = (scans.count > 1 ? "\(scan.name) · " : "") + "\(place)\(shelves)\n\(what)"
         }

@@ -36,6 +36,23 @@ from PIL import Image, ImageFilter
 FT = 0.3048
 
 
+TYPICAL_SHELF = 0.019  # a closet or bookcase shelf: 3/4" board
+
+
+def clear_openings(shelves, height: float, thickness: float = TYPICAL_SHELF) -> list[tuple[float, float]]:
+    """Each shelf is a board from its line up `thickness` (the line found is the shadow edge under its
+    front); the clear openings run from one board's top to the next one's underside, lowest first,
+    as (bottom, top) in metres. The app's StorageFront.clear does the same."""
+    out, floor = [], 0.0
+    for s in sorted(float(x) for x in shelves):
+        if s - floor > 0.05:
+            out.append((floor, s))
+        floor = min(height, s + thickness)
+    if height - floor > 0.05:
+        out.append((floor, height))
+    return out
+
+
 def _m(t):
     return np.array(t, dtype=np.float64).reshape(4, 4).T  # column-major 16 floats
 
@@ -869,10 +886,11 @@ def build_twin(bundle: Path, out: Path, cell: float = 0.025, textured: bool = Tr
         fr = front_by_obj.get(i)
         front = None
         if fr:
-            edges = [0.0] + sorted(fr["shelves"]) + [fr["height"]]
-            openings = [edges[k] - edges[k - 1] for k in range(1, len(edges)) if edges[k] - edges[k - 1] > 0.05]
+            thick = float(fr.get("shelfThickness") or TYPICAL_SHELF)
+            openings = [top - bottom for bottom, top in clear_openings(fr["shelves"], fr["height"], thick)]
             front = dict(image=copy(bundle / "elevations" / fr["file"], fr["file"]), shelves=fr["shelves"],
-                         openings_top_first=openings[::-1], width=fr["width"], height=fr["height"], depth=fr["depth"])
+                         openings_top_first=openings[::-1], width=fr["width"], height=fr["height"], depth=fr["depth"],
+                         shelf_thickness=thick)
         objects.append(dict(key=key, label=label, name=names.get(key), center=t[:3, 3].tolist(),
                             axis=[t[0, 0], t[2, 0]], size=[wdt, hgt, dep], front=front))
         obj_centres.append((t[:3, 3], key))

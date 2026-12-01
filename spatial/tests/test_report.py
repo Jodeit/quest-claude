@@ -128,7 +128,18 @@ def test_report_plan_links_to_elevations(tmp_path):
     assert 'id="plan"' in h and 'href="#wall-w1"' in h and 'href="#wall-w2"' not in h
     assert 'href="#u-1-storage"' in h and 'id="u-1-storage"' in h and 'id="wall-w1"' in h
     assert 'href="#u-3-chair"' not in h  # no section for the chair, so no link
-    assert h.count('<figure class="elev">') == 3  # two units and one wall
-    assert "1: ≈" in h and "4: ≈" in h  # the shelved unit's openings
-    assert "Drawn from the scan&#x27;s box" in h  # the unit with no front
+    assert h.count('<figure class="elev arch">') == 2 and h.count('<figure class="elev">') == 1  # two units, one wall
+    assert "FRONT ELEVATION" in h and "drawn 3/4&quot; thick (typical)" in h  # boards drawn 3/4" thick
+    assert "from the scan&#x27;s box" in h  # the unit with no front
     assert re.search(r'id="wall-w1".*href="#u-1-storage"', h, re.S)  # the wall links the unit against it
+
+
+def test_clear_openings_take_off_the_boards():
+    from roomscan.report_elev import arch
+    from roomscan.twin import clear_openings
+
+    # A 2 m unit, shelves at 0.5, 1.0 and 1.5 m: four openings, each 3/4" board taken off the one above it.
+    o = clear_openings([1.0, 0.5, 1.5], 2.0, 0.019)
+    assert [round(t - b, 3) for b, t in o] == [0.5, 0.481, 0.481, 0.481]
+    assert clear_openings([0.02], 0.5) == [(0.039, 0.5)]  # a board on the floor leaves no opening under it
+    assert arch(0.019) == '3/4"' and arch(0.4445) == "1'-5 1/2\"" and arch(0.3048) == "1'-0\"" and arch(0.394) == "1'-3 1/2\"" and arch(0.1) == '4"'

@@ -63,8 +63,10 @@ roomscan twin Scans.zip out/        # the app's More -> Share scan bundle, zippe
 roomscan twin Scans.zip out/ --splat room.ply   # with a Gaussian splat trained from it (splat/)
 ```
 
-**Elevations** shows every wall and every cabinet or storage unit straight on, to scale, with its
-sizes (tape readings replace the estimates), shelf lines and each opening's clear height; walls
+**Elevations** shows every wall and every cabinet or storage unit straight on, to scale. A unit is
+drawn as an architect would (outline, side panels, ¾" shelf boards unless a tape says otherwise,
+clear openings chained up the side, overall height and width, feet-inch notation) beside its front
+photo; tape readings replace the estimates; walls
 outline their doors, windows and the units against them, each unit a link to its own elevation.
 On the **Plan** tab each wall and unit links to its elevation, and opening a wall turns the 3D
 view to face it.

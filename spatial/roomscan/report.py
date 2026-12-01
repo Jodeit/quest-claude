@@ -178,7 +178,7 @@ def app_tape(measured) -> dict:
         return out
     for k, v in (measured.get("confirmed") or {}).items() if isinstance(measured.get("confirmed"), dict) else []:
         key, _, field = str(k).partition("|")
-        if field in ("width", "depth", "height") and _positive(v):
+        if (field in ("width", "depth", "height", "shelf thickness") or field.startswith("opening ")) and _positive(v):
             out.setdefault(key, {})[field] = float(v) * M_TO_IN
     for k, v in measured.items():
         if k not in ("confirmed", "custom") and isinstance(v, dict):

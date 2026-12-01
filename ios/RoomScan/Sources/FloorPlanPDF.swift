@@ -20,11 +20,13 @@ enum FloorPlanPDF {
 
     /// To the nearest half inch (or centimetre), as estimates and tape measurements are shown.
     static func fine(_ m: Float) -> String { Units(imperial: ScanMeasurements.imperial).fine(m) }
+    /// To the eighth under 2" (a shelf's thickness), as an architect writes it.
+    static func arch(_ m: Float) -> String { Units(imperial: ScanMeasurements.imperial).arch(m) }
 
     /// Shelf openings, top first, for a line of text: "≈ 15½", 14½", 24"".
-    static func openingsText(_ f: StorageFront) -> String {
+    static func openingsText(_ f: StorageFront, thickness: Float? = nil) -> String {
         let units = Units(imperial: Locale.current.measurementSystem == .us)
-        return "≈ " + f.openings.reversed().map(units.fine).joined(separator: ", ")
+        return "≈ " + f.openings(thickness: thickness).reversed().map(units.fine).joined(separator: ", ")
     }
 
     /// A spot's label with the name the organizer gave it: "3 Storage" named "Coffee station" shows
@@ -461,7 +463,8 @@ enum FloorPlanPDF {
         }
         func shelvesIn(_ i: Int) -> String {
             guard let f = fronts.first(where: { $0.object == i }), !f.shelves.isEmpty else { return "" }
-            return "; \(f.shelves.count) shel\(f.shelves.count == 1 ? "f" : "ves"), openings \(openingsText(f))"
+            let key = "\(i + 1) \(plan.items[i].name)"
+            return "; \(f.shelves.count) shel\(f.shelves.count == 1 ? "f" : "ves"), openings \(openingsText(f, thickness: measured.confirmed["\(key)|shelf thickness"]))"
         }
         func seenIn(_ subject: Plan.Subject) -> String {
             let shots = plan.pins.indices.filter { plan.pins[$0].subject == subject }.map { "P\($0 + 1)" }
@@ -676,76 +679,16 @@ enum FloorPlanPDF {
         let tx = page.width - margin - tableW
         let left = CGRect(x: margin + 24, y: margin + 76, width: tx - margin - 60, height: page.height - 2 * margin - 76 - 36)
 
-        // Left: the front with its shelves, or the photos when there's no front.
-        var openings: [(top: Float, bottom: Float)] = []
-        if let fr = front, let image = UIImage(contentsOfFile: fr.1.path) {
-            let f = fr.0
-            let s = Swift.min(left.width / CGFloat(f.width), left.height / CGFloat(f.height))
-            let r = CGRect(x: left.minX, y: left.minY, width: CGFloat(f.width) * s, height: CGFloat(f.height) * s)
-            image.draw(in: r)
-            text("FRONT ELEVATION", at: CGPoint(x: r.minX, y: r.minY - 10), size: 7, weight: .semibold, color: gold, anchor: .left)
-            ctx.setStrokeColor(ink.cgColor)
-            ctx.setLineWidth(1)
-            ctx.stroke(r)
-            for (k, h) in f.shelves.enumerated() {
-                let y = r.maxY - CGFloat(h) * s
-                if let sure = f.confirmed, k < sure.count, !sure[k] {
-                    // Not backed by the depth scan: maybe a bin or box edge. Dashed, to check.
-                    ctx.saveGState()
-                    ctx.setLineDash(phase: 0, lengths: [6, 4])
-                    line(ctx, CGPoint(x: r.minX, y: y), CGPoint(x: r.maxX, y: y), width: 1.4, color: accent, cap: .butt)
-                    ctx.restoreGState()
-                } else {
-                    line(ctx, CGPoint(x: r.minX, y: y), CGPoint(x: r.maxX, y: y), width: 1.6, color: accent, cap: .butt)
-                }
-            }
-            let edges = [Float(0)] + f.shelves + [f.height]
-            for k in 1..<edges.count where edges[k] - edges[k - 1] > 0.05 { openings.append((edges[k], edges[k - 1])) }
-            openings.reverse()
-            for (k, o) in openings.enumerated() where openings.count > 1 {
-                let y = r.maxY - CGFloat((o.top + o.bottom) / 2) * s
-                let tag = "\(k + 1)  \(units.ftIn(o.top - o.bottom))"
-                let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 9, weight: .semibold)]
-                let sz = (tag as NSString).size(withAttributes: attrs)
-                let at = CGPoint(x: r.maxX - sz.width - 6, y: y)
-                ctx.setFillColor(UIColor.white.withAlphaComponent(0.85).cgColor)
-                ctx.fill(CGRect(x: at.x - 3, y: y - sz.height / 2 - 1, width: sz.width + 6, height: sz.height + 2))
-                text(tag, at: at, size: 9, weight: .semibold, color: accent, anchor: .left)
-            }
-            let wy = r.maxY + 14
-            line(ctx, CGPoint(x: r.minX, y: wy), CGPoint(x: r.maxX, y: wy), width: 0.6, color: ink)
-            text(units.ftIn(f.width), at: CGPoint(x: r.midX, y: wy + 9), size: 9, weight: .medium)
-            let hx = r.minX - 14
-            line(ctx, CGPoint(x: hx, y: r.minY), CGPoint(x: hx, y: r.maxY), width: 0.6, color: ink)
-            text(units.ftIn(f.height), at: CGPoint(x: hx - 9, y: r.midY), size: 9, weight: .medium, angle: -.pi / 2)
-        } else {
-            // No straight-on photo of its front: its elevation drawn from the scan's box, to scale,
-            // then its photos under it.
-            let drawing = CGRect(x: left.minX, y: left.minY, width: left.width, height: photos.isEmpty ? left.height * 0.6 : left.height * 0.45)
-            let s = Swift.min(drawing.width / CGFloat(Swift.max(size.x, 0.05)), (drawing.height - 30) / CGFloat(Swift.max(size.y, 0.05)))
-            let r = CGRect(x: drawing.minX, y: drawing.minY, width: CGFloat(size.x) * s, height: CGFloat(size.y) * s)
-            ctx.setFillColor(paper.cgColor)
-            ctx.fill(r)
-            ctx.setStrokeColor(ink.cgColor)
-            ctx.setLineWidth(1.2)
-            ctx.stroke(r)
-            let wy = r.maxY + 14
-            line(ctx, CGPoint(x: r.minX, y: wy), CGPoint(x: r.maxX, y: wy), width: 0.6, color: ink)
-            for x in [r.minX, r.maxX] { line(ctx, CGPoint(x: x - 3, y: wy + 3), CGPoint(x: x + 3, y: wy - 3), width: 0.9, color: ink) }
-            text(units.ftIn(size.x), at: CGPoint(x: r.midX, y: wy + 9), size: 9, weight: .medium)
-            let hx = r.minX - 14
-            line(ctx, CGPoint(x: hx, y: r.minY), CGPoint(x: hx, y: r.maxY), width: 0.6, color: ink)
-            for y in [r.minY, r.maxY] { line(ctx, CGPoint(x: hx - 3, y: y + 3), CGPoint(x: hx + 3, y: y - 3), width: 0.9, color: ink) }
-            text(units.ftIn(size.y), at: CGPoint(x: hx - 9, y: r.midY), size: 9, weight: .medium, angle: -.pi / 2)
-            text("FRONT ELEVATION", at: CGPoint(x: r.minX + 6, y: r.minY + 6), size: 7, weight: .semibold, color: gold, anchor: .topLeft)
-            textBox("Drawn from the scan's box: nobody faced its front straight on, so no shelves were found. "
-                    + "Depth \(units.ftIn(size.z)).", in: CGRect(x: r.minX, y: wy + 20, width: left.width, height: 24), size: 8, color: faint)
-            if !photos.isEmpty {
-                let top = wy + 48
-                photoGrid(photos, in: CGRect(x: left.minX, y: top, width: left.width, height: left.maxY - top),
-                          columns: photos.count > 2 ? 2 : 1)
-            }
-        }
+        // Left: the front elevation as an architect draws it: to a standard scale, the shelves as boards,
+        // clear openings chained up the side. The front photo goes beside the table as a reference.
+        let f = front?.0
+        let taped: (String) -> Float? = { measured.confirmed["\(key)|\($0)"] }
+        let thickness = taped("shelf thickness") ?? f?.shelfThickness ?? StorageFront.typicalShelf
+        let clear = f?.clear(thickness: thickness) ?? []
+        let openings: [(top: Float, bottom: Float)] = clear.reversed().map { ($0.top, $0.bottom) }  // top first
+        drawCasework(in: left, width: f?.width ?? size.x, height: f?.height ?? size.y, depth: size.z,
+                     shelves: f?.shelves ?? [], thickness: thickness, thicknessTaped: taped("shelf thickness") != nil,
+                     openingsTopFirst: openings, taped: taped, label: label, hasFront: f != nil, units: units, ctx: ctx)
 
         // Right: the Scan / Tape table. Scan is the estimate; Tape is a box to fill in (or the entered value).
         var y: CGFloat = left.minY
@@ -757,16 +700,17 @@ enum FloorPlanPDF {
         line(ctx, CGPoint(x: tx, y: y), CGPoint(x: tx + tableW, y: y), width: 0.6, color: gold, cap: .butt)
         y += 3
         let rowH: CGFloat = 24
-        func row(_ what: String, _ estimate: Float, field: String, color: UIColor = ink) {
+        func row(_ what: String, _ estimate: Float, field: String, color: UIColor = ink, fine: Bool = false) {
             let cy = y + rowH / 2
             text(what, at: CGPoint(x: tx + 4, y: cy), size: 10, color: color, anchor: .left)
-            text(units.ftIn(estimate), at: CGPoint(x: tx + 96, y: cy), size: 10, weight: .medium, color: color, anchor: .left)
+            text(fine ? units.arch(estimate) : units.ftIn(estimate), at: CGPoint(x: tx + 96, y: cy), size: 10, weight: .medium,
+                 color: color, anchor: .left)
             let tapeBox = CGRect(x: tx + 160, y: y + 3, width: tableW - 160, height: rowH - 6)
             ctx.setStrokeColor(faint.cgColor)
             ctx.setLineWidth(0.6)
             ctx.stroke(tapeBox)
             if let tape = measured.confirmed["\(key)|\(field)"] {
-                text("✓ \(units.ftIn(tape))", at: CGPoint(x: tapeBox.minX + 6, y: cy), size: 10, weight: .semibold,
+                text("✓ \(fine ? units.arch(tape) : units.ftIn(tape))", at: CGPoint(x: tapeBox.minX + 6, y: cy), size: 10, weight: .semibold,
                      color: green, anchor: .left)
             }
             y += rowH
@@ -774,6 +718,9 @@ enum FloorPlanPDF {
         row("Width", size.x, field: "width")
         row("Depth", size.z, field: "depth")
         row("Height", size.y, field: "height")
+        if let f, !f.shelves.isEmpty {
+            row("Shelf thickness", f.shelfThickness ?? StorageFront.typicalShelf, field: "shelf thickness", fine: true)
+        }
         if openings.count > 1 {
             y += 4
             for (k, o) in openings.enumerated() {
@@ -822,14 +769,108 @@ enum FloorPlanPDF {
             y += 18
         }
 
-        // And its photos, under the products, when the front took the left side.
-        if front != nil, !photos.isEmpty {
-            let box = CGRect(x: tx, y: y + 8, width: tableW, height: page.height - margin - 30 - y - 8)
-            if box.height > 60 { photoGrid(photos, in: box, columns: 2) }
+        // Then the front photo the shelves were found in, and the photos of it.
+        var box = CGRect(x: tx, y: y + 8, width: tableW, height: page.height - margin - 30 - y - 8)
+        if let fr = front, box.height > 60, let image = UIImage(contentsOfFile: fr.1.path), image.size.width > 0 {
+            let pw = photos.isEmpty ? tableW : tableW / 2 - 4
+            let k = Swift.min(pw / image.size.width, (box.height - 12) / image.size.height)
+            image.draw(in: CGRect(x: box.minX, y: box.minY, width: image.size.width * k, height: image.size.height * k))
+            text("Front, from the scan", at: CGPoint(x: box.minX, y: box.minY + image.size.height * k + 6), size: 8, color: faint, anchor: .left)
+            box = CGRect(x: box.minX + pw + 8, y: box.minY, width: tableW - pw - 8, height: box.height)
         }
-        let note: String = (openings.isEmpty ? "" : "Openings are between shelf edges as seen from the front; take off shelf thickness. ")
+        if !photos.isEmpty, box.height > 60, box.width > 60 { photoGrid(photos, in: box, columns: box.width > 160 ? 2 : 1) }
+        let note: String = (openings.isEmpty ? "" : "Openings are clear: from the top of one shelf board to the underside of the next. ")
             + "Check critical dimensions with a tape before ordering product."
         text(note, at: CGPoint(x: margin, y: page.height - margin - 6), size: 7, color: faint, anchor: .left)
+    }
+
+    /// A unit's front elevation as an architect draws it, in `box`: to the largest standard scale that
+    /// fits (so it scales off the page when printed at full size), the unit's outline heavy, side panels
+    /// and shelf boards (each `thickness` thick, sitting on the shelf line) light, the clear openings
+    /// chained up the right with the overall height outside them, the width below, ticks at every
+    /// dimension, and a title with the scale. Tape-measured sizes replace the estimates, marked ✓.
+    private static func drawCasework(in box: CGRect, width W: Float, height H: Float, depth D: Float, shelves: [Float],
+                                     thickness t: Float, thicknessTaped: Bool, openingsTopFirst: [(top: Float, bottom: Float)],
+                                     taped: (String) -> Float?, label: String, hasFront: Bool, units: Units, ctx: CGContext) {
+        let room = CGSize(width: box.width - 96, height: box.height - 96)
+        let scales: [(Double, String)] = units.imperial
+            ? [(3, "3\" = 1'-0\""), (1.5, "1 1/2\" = 1'-0\""), (1, "1\" = 1'-0\""), (0.75, "3/4\" = 1'-0\""), (0.5, "1/2\" = 1'-0\""),
+               (0.375, "3/8\" = 1'-0\""), (0.25, "1/4\" = 1'-0\""), (0.1875, "3/16\" = 1'-0\""), (0.125, "1/8\" = 1'-0\"")]
+              .map { (72 * $0.0 / 0.3048, $0.1) }
+            : [5.0, 10, 20, 25, 50, 100].map { (72 / 0.0254 / $0, "1:\(Int($0))") }
+        let scale = scales.first { CGFloat($0.0) * CGFloat(W) <= room.width && CGFloat($0.0) * CGFloat(H) <= room.height } ?? scales.last!
+        let k = CGFloat(scale.0)  // points per metre
+        let x0 = box.minX + 8, x1 = x0 + CGFloat(W) * k, yTop = box.minY + 6, yBot = yTop + CGFloat(H) * k
+        func yAt(_ v: Float) -> CGFloat { yBot - CGFloat(v) * k }
+        func tick(_ p: CGPoint) { line(ctx, CGPoint(x: p.x - 3, y: p.y + 3), CGPoint(x: p.x + 3, y: p.y - 3), width: 1, color: ink, cap: .butt) }
+        func dim(_ s: String, taped: Bool) -> String { taped ? s + " ✓" : s }
+
+        // Outline, side panels and boards. Boards and panels only where shelves were found.
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.stroke(CGRect(x: x0, y: yTop, width: x1 - x0, height: yBot - yTop))
+        let tp = CGFloat(t) * k
+        if !shelves.isEmpty {
+            line(ctx, CGPoint(x: x0 + tp, y: yTop), CGPoint(x: x0 + tp, y: yBot), width: 0.6, color: ink, cap: .butt)
+            line(ctx, CGPoint(x: x1 - tp, y: yTop), CGPoint(x: x1 - tp, y: yBot), width: 0.6, color: ink, cap: .butt)
+            for sh in shelves {
+                let r = CGRect(x: x0 + tp, y: yAt(Swift.min(H, sh + t)), width: x1 - x0 - 2 * tp, height: Swift.max(0.8, tp))
+                ctx.setFillColor(UIColor(white: 0.86, alpha: 1).cgColor)
+                ctx.fill(r)
+                ctx.setStrokeColor(ink.cgColor)
+                ctx.setLineWidth(0.6)
+                ctx.stroke(r)
+            }
+        }
+        // Each opening numbered inside, as in the table.
+        if openingsTopFirst.count > 1 {
+            for (n, o) in openingsTopFirst.enumerated() {
+                text("\(n + 1)", at: CGPoint(x: x0 + tp + 8, y: (yAt(o.top) + yAt(o.bottom)) / 2), size: 8, weight: .semibold,
+                     color: faint, anchor: .left)
+            }
+        }
+
+        // Right: the openings chained, then the overall height outside them.
+        let xc = x1 + 20, xo = x1 + (openingsTopFirst.count > 1 ? 52 : 20)
+        if openingsTopFirst.count > 1 {
+            var marks = Set<CGFloat>()
+            for o in openingsTopFirst { marks.insert(yAt(o.top)); marks.insert(yAt(o.bottom)) }
+            for m in marks { line(ctx, CGPoint(x: x1 + 3, y: m), CGPoint(x: xc + 4, y: m), width: 0.4, color: faint, cap: .butt) }
+            line(ctx, CGPoint(x: xc, y: marks.min()!), CGPoint(x: xc, y: marks.max()!), width: 0.6, color: ink, cap: .butt)
+            for m in marks { tick(CGPoint(x: xc, y: m)) }
+            for (n, o) in openingsTopFirst.enumerated() {
+                let tape = taped("opening \(n + 1)")
+                let mid = (yAt(o.top) + yAt(o.bottom)) / 2
+                text(dim(units.arch(tape ?? (o.top - o.bottom)), taped: tape != nil), at: CGPoint(x: xc + 8, y: mid), size: 7.5,
+                     weight: .medium, angle: -.pi / 2)
+            }
+        }
+        for y in [yTop, yBot] { line(ctx, CGPoint(x: x1 + 3, y: y), CGPoint(x: xo + 4, y: y), width: 0.4, color: faint, cap: .butt) }
+        line(ctx, CGPoint(x: xo, y: yTop), CGPoint(x: xo, y: yBot), width: 0.6, color: ink, cap: .butt)
+        tick(CGPoint(x: xo, y: yTop)); tick(CGPoint(x: xo, y: yBot))
+        text(dim(units.arch(taped("height") ?? H), taped: taped("height") != nil), at: CGPoint(x: xo + 9, y: (yTop + yBot) / 2), size: 8.5,
+             weight: .semibold, angle: -.pi / 2)
+
+        // Below: the width.
+        let yw = yBot + 18
+        for x in [x0, x1] { line(ctx, CGPoint(x: x, y: yBot + 3), CGPoint(x: x, y: yw + 4), width: 0.4, color: faint, cap: .butt) }
+        line(ctx, CGPoint(x: x0, y: yw), CGPoint(x: x1, y: yw), width: 0.6, color: ink, cap: .butt)
+        tick(CGPoint(x: x0, y: yw)); tick(CGPoint(x: x1, y: yw))
+        text(dim(units.arch(taped("width") ?? W), taped: taped("width") != nil), at: CGPoint(x: (x0 + x1) / 2, y: yw - 7), size: 8.5,
+             weight: .semibold)
+
+        // Title.
+        let ty = yw + 22
+        text("FRONT ELEVATION", at: CGPoint(x: x0, y: ty), size: 9, weight: .bold, anchor: .left)
+        line(ctx, CGPoint(x: x0, y: ty + 8), CGPoint(x: x0 + 110, y: ty + 8), width: 1.2, color: ink, cap: .butt)
+        let depth = taped("depth") ?? D
+        text("SCALE \(scale.1)   ·   DEPTH \(dim(units.arch(depth), taped: taped("depth") != nil))", at: CGPoint(x: x0, y: ty + 18),
+             size: 7.5, color: faint, anchor: .left)
+        let note = !hasFront ? "No straight-on photo of its front, so no shelves: drawn from the scan's box."
+            : shelves.isEmpty ? "No shelves found in its front photo."
+            : "Shelves drawn \(units.arch(t)) thick\(thicknessTaped ? " (taped)" : " (typical): tape one to correct")."
+            + " Sizes are scan estimates unless marked ✓."
+        textBox(note, in: CGRect(x: x0, y: ty + 25, width: box.maxX - x0, height: 24), size: 7.5, color: faint)
     }
 
     /// Photos in a grid, each captioned with its pin number.
@@ -1190,6 +1231,27 @@ private struct Units {
             return "\(whole)\(half)\""
         }
         return "\(Int((m * 100).rounded())) cm"
+    }
+
+    /// As on an architect's drawing: 2'-3 1/2", 15 1/2", 3/4" (to the eighth under 2", else the half
+    /// inch); millimetres outside the US.
+    func arch(_ m: Float) -> String {
+        guard imperial else { return "\(Int((m * 1000).rounded()))" }
+        let inches = Double(m) / 0.0254
+        let step = inches < 2 ? 8.0 : 2.0
+        let units = Int((inches * step).rounded())
+        var whole = units / Int(step)
+        let part = units % Int(step)
+        var frac = ""
+        if part > 0 {
+            var n = part, d = Int(step)
+            while n % 2 == 0, d % 2 == 0 { n /= 2; d /= 2 }
+            frac = "\(n)/\(d)"
+        }
+        let feet = whole / 12
+        whole %= 12
+        let inchText = whole == 0 && !frac.isEmpty ? frac : frac.isEmpty ? "\(whole)" : "\(whole) \(frac)"
+        return feet > 0 ? "\(feet)'-\(inchText)\"" : "\(inchText)\""
     }
 
     func area(_ m2: Float) -> String {

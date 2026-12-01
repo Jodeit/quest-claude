@@ -105,47 +105,124 @@ def _txt(x, y, s, fs, extra=""):
             f'font-family="IBM Plex Mono, Menlo, monospace" fill="#2b2926" {extra}>{escape(s)}</text>')
 
 
+def arch(m: float) -> str:
+    """As on an architect's drawing: 2'-3 1/2", 15 1/2", 3/4" (to the eighth under 2", else the half inch)."""
+    inches = m * M_TO_IN
+    step = 8 if inches < 2 else 2
+    n = round(inches * step)
+    whole, part = divmod(n, step)
+    frac = ""
+    if part:
+        num, den = part, step
+        while num % 2 == 0 and den % 2 == 0:
+            num //= 2
+            den //= 2
+        frac = f"{num}/{den}"
+    feet, whole = divmod(whole, 12)
+    inch = frac if whole == 0 and frac else (f"{whole} {frac}" if frac else f"{whole}")
+    return f"{feet}'-{inch}\"" if feet else f"{inch}\""
+
+
+TYPICAL_SHELF = 0.019
+
+
+def clear_openings(shelves, height, thickness=TYPICAL_SHELF):
+    from .twin import clear_openings as c
+
+    return c(shelves, height, thickness)
+
+
+def casework_svg(W: float, H: float, D: float, shelves: list[float], t: float, taped: dict, title: str,
+                 has_front: bool, thickness_taped: bool = False) -> str:
+    """A unit's front elevation as an architect draws it: the outline heavy, side panels and shelf boards
+    (each `t` thick, on its shelf line) light, the clear openings chained up the right with the overall
+    height outside, the width below, 45-degree ticks, and a title. `taped` holds tape measurements in
+    metres (width, height, depth, "opening N" top first); they replace the estimates, marked with a tick."""
+    k = 300 / max(W, H, 0.1)
+    x0, top = 24.0, 14.0
+    x1, bot = x0 + W * k, top + H * k
+    opens = clear_openings(shelves, H, t)[::-1]  # top first
+    chain = len(opens) > 1
+    xc = x1 + 22
+    xo = x1 + (58 if chain else 22)
+    vw, vh = xo + 34, bot + 96
+    y = lambda v: bot - v * k
+    ink, faint = "#2b2926", "#7a736a"
+    out = [f'<svg class="arch" viewBox="0 0 {vw:.1f} {vh:.1f}" role="img" aria-label="{escape("Front elevation of " + title)}" '
+           'xmlns="http://www.w3.org/2000/svg" font-family="Jost, Helvetica, Arial, sans-serif">',
+           f'<rect width="{vw:.1f}" height="{vh:.1f}" fill="#fff"/>']
+    ln = lambda a, b, c, d, w=0.6, col=ink: out.append(f'<line x1="{a:.1f}" y1="{b:.1f}" x2="{c:.1f}" y2="{d:.1f}" stroke="{col}" stroke-width="{w}"/>')
+    tick = lambda px, py: ln(px - 3, py + 3, px + 3, py - 3, 1)
+
+    def txt(px, py, s, size=8.5, weight=400, rot=False, anchor="middle", col=ink):
+        tr = f' transform="rotate(-90 {px:.1f} {py:.1f})"' if rot else ""
+        out.append(f'<text x="{px:.1f}" y="{py:.1f}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" '
+                   f'dominant-baseline="middle" fill="{col}"{tr}>{escape(s)}</text>')
+
+    def val(field, est):
+        v = taped.get(field)
+        return f"{arch(v)} ✓" if v else arch(est)
+
+    out.append(f'<rect x="{x0:.1f}" y="{top:.1f}" width="{x1 - x0:.1f}" height="{bot - top:.1f}" fill="none" stroke="{ink}" stroke-width="1.6"/>')
+    tp = t * k
+    if shelves:
+        ln(x0 + tp, top, x0 + tp, bot)
+        ln(x1 - tp, top, x1 - tp, bot)
+        for sh in shelves:
+            yt = y(min(H, sh + t))
+            out.append(f'<rect x="{x0 + tp:.1f}" y="{yt:.1f}" width="{x1 - x0 - 2 * tp:.1f}" height="{max(0.8, tp):.1f}" '
+                       f'fill="#dcdcdc" stroke="{ink}" stroke-width="0.6"/>')
+    if chain:
+        for n, (b, tt) in enumerate(opens):
+            txt(x0 + tp + 7, (y(tt) + y(b)) / 2, str(n + 1), 8, 600, anchor="start", col=faint)
+        marks = sorted({round(y(v), 2) for o in opens for v in o})
+        for m in marks:
+            ln(x1 + 3, m, xc + 4, m, 0.4, faint)
+        ln(xc, marks[0], xc, marks[-1])
+        for m in marks:
+            tick(xc, m)
+        for n, (b, tt) in enumerate(opens):
+            txt(xc + 9, (y(tt) + y(b)) / 2, val(f"opening {n + 1}", tt - b), 7.5, 500, rot=True)
+    for m in (top, bot):
+        ln(x1 + 3, m, xo + 4, m, 0.4, faint)
+    ln(xo, top, xo, bot)
+    tick(xo, top)
+    tick(xo, bot)
+    txt(xo + 10, (top + bot) / 2, val("height", H), 9, 600, rot=True)
+    yw = bot + 20
+    for xx in (x0, x1):
+        ln(xx, bot + 3, xx, yw + 4, 0.4, faint)
+    ln(x0, yw, x1, yw)
+    tick(x0, yw)
+    tick(x1, yw)
+    txt((x0 + x1) / 2, yw - 7, val("width", W), 9, 600)
+    ty = yw + 24
+    txt(x0, ty, "FRONT ELEVATION", 9.5, 700, anchor="start")
+    ln(x0, ty + 8, x0 + 112, ty + 8, 1.2)
+    txt(x0, ty + 20, f"{title.upper()}   ·   DEPTH {val('depth', D)}", 7.5, 400, anchor="start", col=faint)
+    note = ("No straight-on photo of its front, so no shelves: drawn from the scan's box." if not has_front
+            else "No shelves found in its front photo." if not shelves
+            else f"Shelves drawn {arch(t)} thick{' (taped)' if thickness_taped else ' (typical): tape one to correct'}.")
+    txt(x0, ty + 33, note, 7, 400, anchor="start", col=faint)
+    txt(x0, ty + 44, "Sizes are scan estimates unless marked ✓.", 7, 400, anchor="start", col=faint)
+    out.append("</svg>")
+    return "".join(out)
+
+
 def unit_elevation(o: dict, img: str | None, tape: dict | None) -> str:
-    """A unit's front, to scale: its front photo (shelves, openings) or the scan's box."""
+    """A unit's front elevation (architect's drawing) and, beside it, the front photo it was drawn from."""
     fr = o.get("front") or {}
     size = _xyz(o.get("size")) or [0.5, 0.5, 0.5]
     W = _num(fr.get("width"), size[0]) or size[0]
     H = _num(fr.get("height"), size[1]) or size[1]
-    tape = tape or {}
-    tw, th = _num(tape.get("width")), _num(tape.get("height"))
+    tape = {k: v / M_TO_IN for k, v in (tape or {}).items() if _num(v)}  # report tape is in inches
     shelves = [h for h in (_num(x) for x in fr.get("shelves") or []) if h is not None and 0 < h < H]
-    sure = fr.get("confirmed")
-
-    def inner(fs):
-        out = []
-        for i, h in enumerate(shelves):
-            dash = "" if not sure or i >= len(sure) or sure[i] else ' stroke-dasharray="7 5"'
-            out.append(f'<line x1="0" x2="{W:.3f}" y1="{H - h:.3f}" y2="{H - h:.3f}" stroke="#ffb000" stroke-width="2.5"{dash} '
-                       'vector-effect="non-scaling-stroke"/>')
-        edges = [0.0] + sorted(shelves) + [H]
-        opens = [(edges[i - 1], edges[i]) for i in range(1, len(edges)) if edges[i] - edges[i - 1] > 0.05][::-1]
-        if len(opens) > 1:
-            for i, (b, top) in enumerate(opens):
-                size_ = min(fs * 0.85, (top - b) * 0.6)
-                lab = f"{i + 1}: ≈ {_fin(top - b)}"
-                tw_ = len(lab) * size_ * 0.62
-                x1, y = W - size_ * 0.4, H - (b + top) / 2
-                out.append(f'<rect x="{x1 - tw_ - size_ * 0.25:.3f}" y="{y - size_ * 0.62:.3f}" width="{tw_ + size_ * 0.5:.3f}" '
-                           f'height="{size_ * 1.24:.3f}" rx="{size_ * 0.3:.3f}" fill="#ffb000"/>')
-                out.append(_txt(x1, y, lab, size_, 'text-anchor="end" font-weight="600" fill="#1c1300"').replace('text-anchor="middle" ', ""))
-        return "".join(out)
-
-    title = o["_title"]
-    body, fs, dx, dy = _svg(W, H, f"Front elevation of {title}", inner, img if fr else None)
-    body.append(_txt(W / 2, dy + fs * 0.95, f"✓ {_fin(tw / M_TO_IN)}" if tw else f"≈ {_fin(W)}", fs))
-    body.append(_txt(dx - fs * 0.9, H / 2, f"✓ {_fin(th / M_TO_IN)}" if th else f"≈ {_fin(H)}", fs,
-                     f'transform="rotate(-90 {dx - fs * 0.9:.3f} {H / 2:.3f})"'))
-    body.append("</svg>")
-    depth = _num((tape or {}).get("depth"))
-    cap = ("Front photo at its real size; shelf edges in yellow (dashed: not confirmed by the depth scan)." if fr and img
-           else "Drawn from the scan's box: the front wasn't photographed straight on, so no shelves are shown.")
-    cap += f" Depth {'✓ ' + _fin(depth / M_TO_IN) if depth else '≈ ' + _fin(size[2])}."
-    return f'<figure class="elev">{"".join(body)}<figcaption class="note">{escape(cap)}</figcaption></figure>'
+    t = tape.get("shelf thickness") or _num(fr.get("shelf_thickness"), TYPICAL_SHELF) or TYPICAL_SHELF
+    svg = casework_svg(W, H, _num(fr.get("depth"), size[2]) or size[2], shelves, t, tape, o["_title"], bool(fr),
+                       "shelf thickness" in tape)
+    photo = (f'<figure class="ref"><img alt="Front of {escape(o["_title"])}, from the scan" src="{img}">'
+             '<figcaption class="note">Front, from the scan</figcaption></figure>') if img and fr else ""
+    return f'<div class="elevrow"><figure class="elev arch">{svg}</figure>{photo}</div>'
 
 
 def wall_elevation(t: dict, k: int, img: str | None, units: list[dict], linked: set[str]) -> str:

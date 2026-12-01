@@ -15,12 +15,31 @@ struct StorageFront: Codable, Hashable {
     var shelves: [Float]     // edges found, metres up from the unit's bottom, lowest first
     /// Per shelf edge: did the LiDAR mesh find a flat, upward-facing surface there? Nil without a mesh.
     var confirmed: [Bool]? = nil
+    /// The boards' thickness, when known; nil means the typical ¾".
+    var shelfThickness: Float? = nil
 
-    /// The clear openings between shelf edges (and the unit's top and bottom), lowest first.
-    var openings: [Float] {
-        let edges = [0] + shelves + [height]
-        return zip(edges.dropFirst(), edges).map { $0 - $1 }.filter { $0 > 0.05 }
+    /// A closet or bookcase shelf is usually ¾" (19 mm) board.
+    static let typicalShelf: Float = 0.019
+
+    /// Each shelf is a board sitting on its edge line (the line found is the strong shadow edge under
+    /// its front): from `shelf` up to `shelf + thickness`. The clear openings run from one board's top
+    /// to the next one's underside (and from the unit's bottom, and to its top), lowest first. A
+    /// tape-measured thickness can be passed in.
+    func clear(thickness: Float? = nil) -> [(bottom: Float, top: Float)] {
+        let t = thickness ?? shelfThickness ?? Self.typicalShelf
+        var out: [(Float, Float)] = []
+        var floor: Float = 0
+        for s in shelves.sorted() {
+            if s - floor > 0.05 { out.append((floor, s)) }
+            floor = Swift.min(height, s + t)
+        }
+        if height - floor > 0.05 { out.append((floor, height)) }
+        return out
     }
+
+    /// The clear openings' heights, lowest first (boards taken off).
+    func openings(thickness: Float? = nil) -> [Float] { clear(thickness: thickness).map { $0.top - $0.bottom } }
+    var openings: [Float] { openings() }
 }
 
 extension WallElevations {
@@ -114,10 +133,32 @@ extension WallElevations {
             let lo = Swift.max(0, j - 2), hi = Swift.min(h - 1, j + 2)
             profile[j] = strong[lo...hi].reduce(0, +) / 5
         }
+        // A shelf's front runs across the unit: some row near the peak must jump along one unbroken
+        // stretch (small gaps, like a cable, bridged) of at least 55% of the width. The lids of stacked
+        // boxes and bins jump across a quarter to a half: on a real closet that test dropped the two box
+        // lids taken for shelves and kept the four real shelves.
+        let bridge = Swift.max(2, Int(Float(w) * 0.03))
+        func span(_ j: Int) -> Float {
+            var best = 0, run = 0, miss = 0
+            for i in 0..<w {
+                if abs(lum[(j + 1) * w + i] - lum[j * w + i]) > 18 {
+                    run = run == 0 ? 1 : run + 1 + miss
+                    miss = 0
+                } else if run > 0 {
+                    miss += 1
+                    if miss > bridge { run = 0; miss = 0 }
+                }
+                best = Swift.max(best, run)
+            }
+            return Float(best) / Float(w)
+        }
         var peaks: [Int] = []
         for j in profile.indices.sorted(by: { profile[$0] > profile[$1] }) {
             guard profile[j] >= 0.25 else { break }
-            if peaks.allSatisfy({ abs($0 - j) > Int(0.08 * ppm) }) { peaks.append(j) }
+            guard peaks.allSatisfy({ abs($0 - j) > Int(0.08 * ppm) }) else { continue }
+            let lo = Swift.max(0, j - 3), hi = Swift.min(h - 2, j + 3)
+            guard (lo...hi).contains(where: { span($0) >= 0.55 }) else { continue }
+            peaks.append(j)
         }
         // Edges right at the unit's top or bottom are its own edges, not shelves.
         let margin = Int(0.03 * ppm)

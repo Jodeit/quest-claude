@@ -488,7 +488,7 @@ struct ScanScreen: View {
 
     private var doneQuestion: String {
         let n = session.coverage?.weakWalls ?? 0
-        return "\(n) wall\(n == 1 ? " is" : "s are") under 70% photographed (red or orange on the map), so "
+        return "\(n) wall\(n == 1 ? " is" : "s are") under 80% photographed (red or orange on the map), so "
             + "\(n == 1 ? "its" : "their") elevation\(n == 1 ? "" : "s") will have gray gaps."
     }
 

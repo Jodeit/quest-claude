@@ -26,7 +26,7 @@ struct CoverageSnapshot {
     var heading: SIMD2<Float>  // where the phone points, top view, unit length
     var overall: Float         // length-weighted
     var hint: String?
-    var weakWalls: Int         // longer than 60 cm and under 70% covered
+    var weakWalls: Int         // longer than 60 cm and under 80% covered
     var label = "Wall photos"  // what the percentage is of
     /// Share of the floor within 2 m of the phone that some kept photo has seen, nil before any floor
     /// is known. The 360 views fill unseen floor by copying seen floor, which is where they go wrong.
@@ -88,8 +88,9 @@ enum Coverage {
 
         let total = walls.reduce(Float(0)) { $0 + $1.length }
         let overall = total > 0 ? walls.reduce(Float(0)) { $0 + $1.fraction * $1.length } / total : 0
-        // Tuned on a real scan: walls about 70% covered already showed clear gray gaps.
-        let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.7 }
+        // Tuned on real scans: walls about 70% covered already showed clear gray gaps, and a window wall
+        // the map put at 75% (once walls in the way counted) came out with a hole in its elevation.
+        let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }
         var hint: String?
         if let worst = walls.filter({ $0.length > 0.6 && $0.fraction < 0.85 }).min(by: { $0.fraction < $1.fraction }) {
             hint = "Point at the red wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
@@ -174,7 +175,7 @@ enum Coverage {
             hint = "The walls are well covered. Sweep any shelves and furniture you'll want to measure, then Finish."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
-                                weakWalls: walls.filter { $0.length > 0.6 && $0.fraction < 0.7 }.count, label: "3D scan",
+                                weakWalls: walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }.count, label: "3D scan",
                                 floorNear: floor.fraction)
     }
 

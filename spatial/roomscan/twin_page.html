@@ -1491,10 +1491,7 @@ function drawDims(i) {
       if (!sure) l.computeLineDistances();
       l.renderOrder = 10; dims.add(l);
     });
-    const edges = [0, ...fr.shelves, fr.height];
-    const opens = [];
-    for (let k = 1; k < edges.length; k++) if (edges[k] - edges[k - 1] > 0.05) opens.push([edges[k - 1], edges[k]]);
-    opens.reverse().forEach(([b, t], k) => label(P(hw * 0.55, -hh + (b + t) / 2, hd + 0.01), `${k + 1}: ${show(`opening ${k + 1}`, t - b)}`, "shelf"));
+    openingsTopFirst(o).forEach(([b, t], k) => label(P(hw * 0.55, -hh + (b + t) / 2, hd + 0.01), `${k + 1}: ${show(`opening ${k + 1}`, t - b)}`, "shelf"));
   }
 }
 
@@ -1520,8 +1517,9 @@ function render() {
 // Each unit's measurable fields: width, depth, height, and each opening between shelves (top first).
 function spotFields(o) {
   const rows = [["width", "Width", o.size[0]], ["depth", "Depth", o.size[2]], ["height", "Height", o.size[1]]];
-  const ops = o.front?.openings_top_first || [];
-  if (ops.length > 1) ops.forEach((h, k) => rows.push([`opening ${k + 1}`, `Opening ${k + 1}${k === 0 ? " (top)" : ""}`, h]));
+  if (o.front?.shelves?.length) rows.push(["shelf thickness", "Shelf thickness", o.front.shelf_thickness || TYPICAL_SHELF]);
+  const ops = openingsTopFirst(o);  // clear, boards taken off
+  if (ops.length > 1) ops.forEach(([b, t], k) => rows.push([`opening ${k + 1}`, `Opening ${k + 1}${k === 0 ? " (top)" : ""}`, t - b]));
   return rows;
 }
 const confirmedOf = (o) => (team.spots[slug(o.key)] || {}).confirmed || {};
@@ -1585,7 +1583,7 @@ function spotPage(p, i) {
     const showDelta = (v) => { dcell.replaceChildren(); if (v) { const d = delta(v, est); dcell.append(el("span", { class: "delta" + (d.off ? " off" : ""), text: d.text })); } };
     const cell = el("td", { class: have ? "num ok" : "num" });
     if (canEdit) {
-      const inp = el("input", { class: "tape", id: idOf(field), inputmode: "text", enterkeyhint: "next", placeholder: "e.g. 15¼", value: have ? fine(have) : "", "aria-label": `${label} tape measurement` });
+      const inp = el("input", { class: "tape", id: idOf(field), inputmode: "text", enterkeyhint: "next", placeholder: "e.g. 15¼", value: have ? fmtField(field, have) : "", "aria-label": `${label} tape measurement` });
       inp.addEventListener("input", () => { inp.dataset.dirty = "1"; showDelta(parseLength(inp.value)); });
       inp.addEventListener("keydown", (e) => { if (e.key !== "Enter") return; e.preventDefault();
         const nx = rows[r + 1]; pendingFocus = nx ? idOf(nx[0]) : null; const el2 = nx && $(idOf(nx[0])); inp.blur(); if (el2) el2.focus(); });
@@ -1599,9 +1597,9 @@ function spotPage(p, i) {
       cell.append(inp);
       if (!have) dcell.append(el("button", { class: "small use", text: "= scan", title: "The tape agrees with the scan", "aria-label": `${label}: tape agrees with the scan`,
         onclick: () => writeField(T + `spots/${slug(key)}`, field, est) }));
-    } else cell.textContent = have ? "✓ " + fine(have) : "–";
+    } else cell.textContent = have ? "✓ " + fmtField(field, have) : "–";
     if (have) showDelta(have);
-    table.append(el("tr", {}, el("td", { text: label }), el("td", { class: "num" }, fine(est), tol(field) ? el("div", { class: "muted", style: "font-size:11px", text: tol(field) }) : null), cell, dcell));
+    table.append(el("tr", {}, el("td", { text: label }), el("td", { class: "num" }, fmtField(field, est), tol(field) ? el("div", { class: "muted", style: "font-size:11px", text: tol(field) }) : null), cell, dcell));
   });
   const unsure = o.front?.confirmed ? o.front.confirmed.filter((x) => !x).length : 0;
   p.append(table, el("p", { class: "muted small", text: "Scan sizes are estimates (about ±1\"). Openings are measured between shelf edges from the front; take off the shelf thickness."
@@ -1674,8 +1672,9 @@ function checkView(p) {
     p.append(el("div", { class: "empty" }, el("b", { text: "Nothing to measure yet." }), el("span", { text: " Once a scan finds storage units, doors or windows they are listed here." }))); return;
   }
   const room = el("div", { class: "chk-room" });
-  const line = (label, scan, done) => el("div", { class: "chk-row" }, el("span", { class: "l", text: label }), el("span", { class: "s", text: "scan " + fine(scan) }),
-    el("span", { class: "box" }, el("span", { class: "v", text: done ? "✓ " + fine(done) : "" })));
+  const f2 = (m) => (m < 0.05 ? arch(m) : fine(m));  // a shelf's thickness to the eighth
+  const line = (label, scan, done) => el("div", { class: "chk-row" }, el("span", { class: "l", text: label }), el("span", { class: "s", text: "scan " + f2(scan) }),
+    el("span", { class: "box" }, el("span", { class: "v", text: done ? "✓ " + f2(done) : "" })));
   for (const o of twin.objects) {
     const c = confirmedOf(o), u = el("div", { class: "chk-unit" }, el("h4", { text: spotTitle(o) }));
     for (const [f, l, est] of spotFields(o)) u.append(line(l, est, c[f]));
@@ -1694,6 +1693,87 @@ function checkView(p) {
   twin.walls.forEach((w, k) => rm.append(line(`Wall ${k + 1} length`, w.length)));
   room.append(rm);
   p.append(room);
+}
+
+// ---------- shelves as boards, and the architect's front elevation ----------
+// Each shelf is a board sitting on its line (the line found is the shadow edge under its front), ¾"
+// unless a tape says otherwise; clear openings run from one board's top to the next one's underside.
+// The app (StorageFront.clear) and roomscan (twin.clear_openings) count them the same way.
+const TYPICAL_SHELF = 0.019;
+const fmtField = (field, m) => (field === "shelf thickness" ? arch(m) : fine(m));  // a board's thickness to the eighth
+const shelfThickness = (o) => confirmedOf(o)["shelf thickness"] || o.front?.shelf_thickness || TYPICAL_SHELF;
+function clearOpenings(shelves, H, t) {  // lowest first, [bottom, top]
+  const out = []; let floor = 0;
+  for (const s of [...shelves].sort((a, b) => a - b)) { if (s - floor > 0.05) out.push([floor, s]); floor = Math.min(H, s + t); }
+  if (H - floor > 0.05) out.push([floor, H]);
+  return out;
+}
+const openingsTopFirst = (o) => o.front ? clearOpenings(o.front.shelves || [], o.front.height, shelfThickness(o)).reverse() : [];
+// As on an architect's drawing: 2'-3 1/2", 15 1/2", 3/4" (to the eighth under 2", else the half inch).
+function arch(m) {
+  const inches = m / 0.0254, step = inches < 2 ? 8 : 2, n = Math.round(inches * step);
+  let whole = Math.floor(n / step), part = n % step, frac = "";
+  if (part) { let num = part, den = step; while (num % 2 === 0 && den % 2 === 0) { num /= 2; den /= 2; } frac = `${num}/${den}`; }
+  const feet = Math.floor(whole / 12); whole %= 12;
+  const inch = whole === 0 && frac ? frac : frac ? `${whole} ${frac}` : `${whole}`;
+  return feet ? `${feet}'-${inch}"` : `${inch}"`;
+}
+// A unit's front elevation as an architect draws it: the outline heavy, side panels and shelf boards
+// light, the clear openings chained up the right with the overall height outside, the width below,
+// 45-degree ticks and a title; tape readings replace the estimates (✓). The front photo sits beside it.
+function caseworkFigure(i) {
+  const o = twin.objects[i], fr = o.front, conf = confirmedOf(o);
+  const W = fr?.width || o.size[0], H = fr?.height || o.size[1], D = o.size[2];
+  const shelves = (fr?.shelves || []).filter((h) => h > 0 && h < H), t = shelfThickness(o);
+  const opens = fr ? clearOpenings(shelves, H, t).reverse() : [], chain = opens.length > 1;
+  const k = 300 / Math.max(W, H, 0.1), x0 = 24, top = 14, x1 = x0 + W * k, bot = top + H * k;
+  const xc = x1 + 22, xo = x1 + (chain ? 58 : 22), vw = xo + 34, vh = bot + 106, y = (v) => bot - v * k;
+  const ink = "var(--fg)", faint = "var(--muted)";
+  const svg = svgEl("svg", { viewBox: `0 0 ${vw} ${vh}`, role: "img", "aria-label": `Front elevation of ${spotTitle(o)}` });
+  svg.style.cssText = "width:100%;height:auto;display:block;background:var(--surface);border:1px solid var(--line);border-radius:8px;max-height:70vh;font-family:var(--body)";
+  const ln = (a, b, c, d, w = 0.6, col = ink) => svg.append(svgEl("line", { x1: a, y1: b, x2: c, y2: d, style: `stroke:${col}`, "stroke-width": w }));
+  const tick = (px, py) => ln(px - 3, py + 3, px + 3, py - 3, 1);
+  const txt = (px, py, s, size = 8.5, weight = 400, rot = false, anchor = "middle", col = ink) => {
+    const n = svgEl("text", { x: px, y: py, "font-size": size, "font-weight": weight, "text-anchor": anchor, "dominant-baseline": "middle", style: `fill:${col}`,
+      ...(rot ? { transform: `rotate(-90 ${px} ${py})` } : {}) });
+    n.textContent = s; svg.append(n);
+  };
+  const val = (field, est) => conf[field] ? `${arch(conf[field])} ✓` : arch(est);
+  svg.append(svgEl("rect", { x: x0, y: top, width: x1 - x0, height: bot - top, fill: "none", style: `stroke:${ink}`, "stroke-width": 1.6 }));
+  const tp = t * k;
+  if (shelves.length) {
+    ln(x0 + tp, top, x0 + tp, bot); ln(x1 - tp, top, x1 - tp, bot);
+    for (const sh of shelves) svg.append(svgEl("rect", { x: x0 + tp, y: y(Math.min(H, sh + t)), width: x1 - x0 - 2 * tp, height: Math.max(0.8, tp),
+      style: `fill:color-mix(in srgb, var(--muted) 30%, transparent);stroke:${ink}`, "stroke-width": 0.6 }));
+  }
+  if (chain) {
+    opens.forEach(([b, tt], n) => txt(x0 + tp + 7, (y(tt) + y(b)) / 2, String(n + 1), 8, 600, false, "start", faint));
+    const marks = [...new Set(opens.flat().map((v) => Math.round(y(v) * 100) / 100))].sort((a, b) => a - b);
+    for (const m of marks) ln(x1 + 3, m, xc + 4, m, 0.4, faint);
+    ln(xc, marks[0], xc, marks[marks.length - 1]);
+    for (const m of marks) tick(xc, m);
+    opens.forEach(([b, tt], n) => txt(xc + 9, (y(tt) + y(b)) / 2, val(`opening ${n + 1}`, tt - b), 7.5, 500, true));
+  }
+  for (const m of [top, bot]) ln(x1 + 3, m, xo + 4, m, 0.4, faint);
+  ln(xo, top, xo, bot); tick(xo, top); tick(xo, bot);
+  txt(xo + 10, (top + bot) / 2, val("height", H), 9, 600, true);
+  const yw = bot + 20;
+  for (const xx of [x0, x1]) ln(xx, bot + 3, xx, yw + 4, 0.4, faint);
+  ln(x0, yw, x1, yw); tick(x0, yw); tick(x1, yw);
+  txt((x0 + x1) / 2, yw - 7, val("width", W), 9, 600);
+  const ty = yw + 24;
+  txt(x0, ty, "FRONT ELEVATION", 9.5, 700, false, "start"); ln(x0, ty + 8, x0 + 112, ty + 8, 1.2);
+  txt(x0, ty + 20, `${spotTitle(o).toUpperCase()}   ·   DEPTH ${val("depth", D)}`, 7.5, 400, false, "start", faint);
+  const note = !fr ? "No straight-on photo of its front, so no shelves: drawn from the scan's box."
+    : !shelves.length ? "No shelves found in its front photo."
+    : `Shelves drawn ${arch(t)} thick${conf["shelf thickness"] ? " (taped)" : " (typical): tape one to correct"}.`;
+  txt(x0, ty + 33, note, 7, 400, false, "start", faint);
+  txt(x0, ty + 44, "Sizes are scan estimates unless marked ✓.", 7, 400, false, "start", faint);
+  const row = el("div", { style: "display:flex;gap:10px;align-items:flex-start;margin-top:8px" }, el("div", { style: "flex:2 1 0;min-width:0" }, svg));
+  if (fr?.image) row.append(el("figure", { style: "flex:1 1 0;margin:0;min-width:0" },
+    el("img", { src: R(fr.image), alt: `Front of ${spotTitle(o)}, from the scan`, style: "width:100%;display:block;border-radius:6px" }),
+    el("figcaption", { class: "muted small", text: "Front, from the scan" })));
+  return row;
 }
 
 // ---------- elevations: each wall and each unit seen straight on, to scale ----------
@@ -1729,6 +1809,7 @@ function onWallItems(k) {
 }
 // The drawing: an SVG in metres with dimension lines, the photo behind when there is one.
 function elevFigure(kind, i) {
+  if (kind !== "wall") return caseworkFigure(i);
   const isWall = kind === "wall";
   const o = isWall ? null : twin.objects[i], w = isWall ? twin.walls[i] : null, fr = o?.front;
   const W = isWall ? w.length : (fr?.width || o.size[0]), H = isWall ? w.height : (fr?.height || o.size[1]);

@@ -89,8 +89,9 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   each wall red to green by how much of it the kept frames have seen (30 cm cells, seen from the
   room side, fairly head-on, within 5 m, with no other wall in the way: what the elevations need; a
   closet's walls seen only through the closet's wall don't count), with an overall percentage and a
-  hint like *Point at the red wall to your left (62%)*. **Done** asks first if a wall is under 70%:
-  on the first real scan, walls around 70% already had clear gray gaps.
+  hint like *Point at the red wall to your left (62%)*. **Done** asks first if a wall is under 80%:
+  on the first real scan, walls around 70% already had clear gray gaps, and a later window wall at
+  75% came out with a hole.
 - **Frame checks and the floor:** nearly black frames (a covered lens) are left out, and so is any
   edge band with a fingertip in it (more than 8% skin-coloured), thresholds from the first two real
   scans, where a fingertip crept into the bottom of several frames. The same frames also make a floor image from above (transparent outside the floor,
@@ -119,6 +120,15 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   up. Under it, the share photographed and what's missing (*Gray: the ceiling, the floor round your
   feet, part of the way round*), and **Fill the gaps** to go back into the pass. A later pass lands
   in the room's coordinates too, and a spot revisited keeps its stop id.
+- **Front elevations:** each unit's page leads with its front drawn as an architect would: at the
+  largest standard scale that fits (3/4" = 1'-0" and the like, true when the PDF prints at full
+  size), outline heavy, side panels and shelf boards light, the clear openings chained up the side
+  with the overall height outside, the width below, ticks and feet-inch notation, and a title with
+  the scale and depth. Shelves are boards sitting on the line found (the shadow edge under a shelf's
+  front), ¾" thick unless a tape says otherwise (**Shelf thickness** under Measurements); openings
+  are clear, from one board's top to the next one's underside. The front photo sits beside the
+  table. A shelf must be an edge across at least 55% of the unit's width, unbroken but for small
+  gaps: on a real closet that dropped two stacked box lids taken for shelves.
 - **Shelves:** RoomPlan gives a storage unit as one box. The elevation pass also projects the frames onto
   each storage unit's front face, to scale, where every shelf edge is a horizontal line at its true
   height; rows where brightness jumps across a quarter of the width or more, 8 cm apart, are taken as

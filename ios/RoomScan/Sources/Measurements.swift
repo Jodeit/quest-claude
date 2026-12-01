@@ -133,7 +133,7 @@ struct MeasurementsView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                Text("Scan ≈ \(FloorPlanPDF.fine(estimate))").font(.caption).foregroundStyle(.secondary)
+                Text("Scan ≈ \(estimate < 0.05 ? FloorPlanPDF.arch(estimate) : FloorPlanPDF.fine(estimate))").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             TextField("Tape", text: text)
@@ -167,15 +167,19 @@ struct MeasurementsView: View {
             var rows = [Row(id: "\(spot)|width", label: "Width", estimate: o.dimensions.x),
                         Row(id: "\(spot)|depth", label: "Depth", estimate: o.dimensions.z),
                         Row(id: "\(spot)|height", label: "Height", estimate: o.dimensions.y)]
+            if let f = fronts.first(where: { $0.object == i }), !f.shelves.isEmpty {
+                rows.append(Row(id: "\(spot)|shelf thickness", label: "Shelf thickness", estimate: f.shelfThickness ?? StorageFront.typicalShelf))
+            }
             if let f = fronts.first(where: { $0.object == i }), f.openings.count > 1 {
-                for (k, h) in f.openings.reversed().enumerated() {
+                // Clear openings, boards taken off (a taped shelf thickness when there is one).
+                for (k, h) in f.openings(thickness: saved.confirmed["\(spot)|shelf thickness"]).reversed().enumerated() {
                     rows.append(Row(id: "\(spot)|opening \(k + 1)", label: "Shelf opening \(k + 1)\(k == 0 ? " (top)" : "")", estimate: h))
                 }
             }
             out.append((FloorPlanPDF.shown(spot, names), rows))
         }
         sections = out
-        for (k, v) in saved.confirmed { typed[k] = FloorPlanPDF.fine(v) }
+        for (k, v) in saved.confirmed { typed[k] = v < 0.05 ? FloorPlanPDF.arch(v) : FloorPlanPDF.fine(v) }
         custom = saved.custom
         for m in custom { if let c = m.confirmed { customTyped[m.id] = FloorPlanPDF.fine(c) } }
     }
