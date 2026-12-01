@@ -33,6 +33,44 @@ struct CoverageSnapshot {
     var floorNear: Float?
 }
 
+/// Whether RoomPlan's walls close round the room, top view: every end of every wall meets another wall
+/// (at a corner, or against its side). Two walls of a corner, or three of four, leave ends open.
+/// An open-plan room with a wall missing never closes, so this only ever asks, never blocks.
+enum Outline {
+    struct Check: Equatable {
+        var walls: Int
+        var openEnds: Int
+        var closed: Bool { walls >= 3 && openEnds == 0 }
+    }
+
+    /// How close two walls' ends (or an end and another wall) count as meeting: RoomPlan's corners
+    /// are usually within a few centimetres, but walls found early can stop short.
+    static let reach: Float = 0.4
+
+    static func check(_ room: CapturedRoom) -> Check {
+        let segs: [(SIMD2<Float>, SIMD2<Float>)] = room.walls.compactMap { w in
+            guard w.dimensions.x > 0.3 else { return nil }
+            let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0)
+            let half = x * (w.dimensions.x / 2)
+            return (SIMD2(c.x - half.x, c.z - half.z), SIMD2(c.x + half.x, c.z + half.z))
+        }
+        var open = 0
+        for (i, s) in segs.enumerated() {
+            for end in [s.0, s.1] where !segs.indices.contains(where: { $0 != i && distance(end, segs[$0]) < reach }) {
+                open += 1
+            }
+        }
+        return Check(walls: segs.count, openEnds: open)
+    }
+
+    private static func distance(_ p: SIMD2<Float>, _ s: (SIMD2<Float>, SIMD2<Float>)) -> Float {
+        let d = s.1 - s.0
+        let len2 = simd_length_squared(d)
+        let t = len2 > 0 ? simd_clamp(simd_dot(p - s.0, d) / len2, 0, 1) : 0
+        return simd_distance(p, s.0 + d * t)
+    }
+}
+
 enum Coverage {
     private static let cell: Float = 0.3
 
@@ -98,7 +136,11 @@ enum Coverage {
         } else if let f = floor.fraction, f < floorHintBelow {
             hint = floorHint
         } else if !walls.isEmpty {
-            hint = "Every wall is well covered."
+            // Covered is not finished: a corner's two walls can be fully photographed with the rest
+            // of the room still to find, and "every wall is well covered" read as "you're done".
+            let outline = Outline.check(room)
+            hint = outline.closed ? "Every wall is well covered."
+                : "These \(outline.walls) wall\(outline.walls == 1 ? " is" : "s are") covered. Keep walking round the room to find the rest."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
                                 weakWalls: weak.count, floorNear: floor.fraction)

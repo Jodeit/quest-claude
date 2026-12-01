@@ -72,6 +72,8 @@ final class ScanSession: ObservableObject, Identifiable {
     @Published private(set) var serverStatus: String
     @Published private(set) var photoCount = 0
     @Published private(set) var coverage: CoverageSnapshot?
+    /// Whether the walls found so far close round the room (nil before any room update).
+    @Published private(set) var outline: Outline.Check?
     /// The capture hint of the moment (CaptureHints), before the coverage one.
     @Published private(set) var hint: String?
     /// The photo-real pass's stop of the moment, for the ring (nil when not at one).
@@ -162,6 +164,7 @@ final class ScanSession: ObservableObject, Identifiable {
         checklist = []
         previews = []
         coverage = nil
+        outline = nil
         counts = Counts()
         serverScanID = nil
         latest = nil
@@ -294,9 +297,23 @@ final class ScanSession: ObservableObject, Identifiable {
     private func liveUpdate(_ room: CapturedRoom) {
         guard phase == .scanning else { return }
         counts = Counts(room)
+        setOutline(room)
         guard live else { return }
         latest = room
         pump()
+    }
+
+    private func setOutline(_ room: CapturedRoom) {
+        let new = Outline.check(room)
+        guard new != outline else { return }
+        outline = new
+        recorder?.event("outline", ["walls": new.walls, "openEnds": new.openEnds, "closed": new.closed])
+    }
+
+    /// The saved room's walls don't close round it: a corner, or a room with a side still missing.
+    var savedLooksIncomplete: Bool {
+        guard phase.isDone, let outline else { return false }
+        return !outline.closed
     }
 
     private func pump() {
@@ -351,6 +368,7 @@ final class ScanSession: ObservableObject, Identifiable {
             phase = .failed(error.localizedDescription)
         case let .success(room):
             counts = Counts(room)
+            setOutline(room)
             Task { await saveAndSend(room) }
         }
     }

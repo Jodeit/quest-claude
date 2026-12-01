@@ -367,6 +367,12 @@ struct ScanScreen: View {
                 Text(session.serverStatus).font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+            if session.savedLooksIncomplete, !session.meshPassRunning, let outline = session.outline {
+                Label(incompleteNote(outline), systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.leading)
+            }
             if session.phase.isDone, !session.meshPassRunning, !session.checklist.isEmpty {
                 BeforeYouLeave(session: session)
             }
@@ -432,8 +438,13 @@ struct ScanScreen: View {
                 }
                 Spacer(minLength: 0)
                 Button {
-                    session.recorder?.event("tap", ["button": "Done", "weakWalls": session.coverage?.weakWalls ?? 0])
-                    if (session.coverage?.weakWalls ?? 0) > 0 { confirmDone = true } else { session.finish() }
+                    session.recorder?.event("tap", ["button": "Done", "weakWalls": session.coverage?.weakWalls ?? 0,
+                                                    "closed": session.outline?.closed ?? false])
+                    if (session.coverage?.weakWalls ?? 0) > 0 || !(session.outline?.closed ?? false) {
+                        confirmDone = true
+                    } else {
+                        session.finish()
+                    }
                 } label: {
                     Label("Done", systemImage: "checkmark")
                         .font(.headline)
@@ -464,6 +475,28 @@ struct ScanScreen: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .tint(.green)
+        case .done where session.savedLooksIncomplete:
+            // A room that doesn't close: scanning it again comes first, not moving on (nor a
+            // photo-real pass of half a room). The incomplete scan stays in the library.
+            HStack(spacing: 10) {
+                Button("Close") {
+                    session.recorder?.event("tap", ["button": "Close"])
+                    close()
+                }.buttonStyle(.bordered)
+                Button {
+                    session.recorder?.event("tap", ["button": "Next room"])
+                    nextName = ""
+                    askNext = true
+                } label: { Label("Next room", systemImage: "arrow.right") }
+                    .buttonStyle(.bordered)
+                Button {
+                    session.recorder?.event("tap", ["button": "Scan again"])
+                    session.nextRoom(named: session.name)
+                } label: { Label("Scan again", systemImage: "arrow.counterclockwise") }
+                    .buttonStyle(.borderedProminent)
+            }
+            .buttonBorderShape(.capsule)
+            .font(.subheadline.weight(.semibold))
         case .done:
             HStack(spacing: 10) {
                 Button("Close") {
@@ -513,9 +546,25 @@ struct ScanScreen: View {
     }
 
     private var doneQuestion: String {
+        var parts: [String] = []
+        if let o = session.outline, !o.closed {
+            parts.append(o.walls < 3
+                ? "Only \(o.walls) wall\(o.walls == 1 ? "" : "s") found so far: the room isn't closed yet."
+                : "The walls don't close round the room yet, so a side may still be missing.")
+        } else if session.outline == nil {
+            parts.append("No walls found yet.")
+        }
         let n = session.coverage?.weakWalls ?? 0
-        return "\(n) wall\(n == 1 ? " is" : "s are") under 80% photographed (red or orange on the map), so "
-            + "\(n == 1 ? "its" : "their") elevation\(n == 1 ? "" : "s") will have gray gaps."
+        if n > 0 {
+            parts.append("\(n) wall\(n == 1 ? " is" : "s are") under 80% photographed (red or orange on the map), so "
+                + "\(n == 1 ? "its" : "their") elevation\(n == 1 ? "" : "s") will have gray gaps.")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func incompleteNote(_ o: Outline.Check) -> String {
+        (o.walls < 3 ? "Only \(o.walls) wall\(o.walls == 1 ? "" : "s") found" : "The walls don't close round the room")
+            + ": this looks like part of the room. Scan again to get all of it."
     }
 
     private var title: String {
