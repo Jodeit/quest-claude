@@ -54,9 +54,16 @@ final class ScanSession: ObservableObject, Identifiable {
         var key = ""             // the plan's key for it ("2 Storage"), as measurements are filed under
         var front = SIMD3<Float>(0, 0, 0)   // its front face's middle, room coordinates
         var normal = SIMD3<Float>(0, 0, 1)  // out of its front, level
+        var along = SIMD3<Float>(1, 0, 0)   // across its front, level
+        var width: Float = 0, height: Float = 0
+        /// How the hints say it: "the tall shelving on the left wall", or the name it was given.
+        var spoken = ""
+        /// Its footprint, top view (x, z), for the little map beside the list.
+        var footprint: [SIMD2<Float>] = []
 
         var target: DetailTarget {
-            DetailTarget(object: object, label: label.components(separatedBy: " (").first ?? label, front: front, normal: normal)
+            DetailTarget(object: object, label: spoken.isEmpty ? label : spoken, front: front, normal: normal,
+                         along: along, width: width, height: height)
         }
     }
 
@@ -345,6 +352,9 @@ final class ScanSession: ObservableObject, Identifiable {
         let fronts = library.storageFronts(for: saved).map { $0.0 }
         let poses = library.photos(for: saved).map { $0.0.pose }
         let names: [String: String] = library.names(for: saved)
+        // Where the scan started (the first frame kept), the floor's height: for naming units by place.
+        let entry = library.keyframes(for: saved).first?.0.pose
+        let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
         // The room's middle, from its walls: a unit with no scanned front is taken to face it.
         var centre = SIMD3<Float>(0, 0, 0)
         if !room.walls.isEmpty {
@@ -388,14 +398,39 @@ final class ScanSession: ObservableObject, Identifiable {
                     unsure = front.shelves.count
                 }
             }
-            // The plan's own label for it ("3 Storage", or "3 Coffee station" when named).
+            // The plan's key for it ("3 Storage"); on screen it's named by what and where it is, unless
+            // the person named it ("3 Coffee station").
             let key = "\(index + 1) \(FloorPlanPDF.objectLabel(o.category))"
-            let size = front.map { " (\(FloorPlanPDF.fine($0.width)) wide, \(FloorPlanPDF.fine($0.height)) high)" } ?? ""
-            out.append(UnitCheck(object: index, label: "\(FloorPlanPDF.shown(key, names))\(size)", hasPhoto: covered,
-                                 unconfirmedShelves: unsure, key: key, front: target, normal: normal))
+            let along = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normal))
+            let w = o.dimensions.x, h = o.dimensions.y
+            let kind = UnitNames.kind(width: w, height: h, bottom: center.y - h / 2 - floorY)
+            let place = UnitNames.place(of: center, entry: entry)
+            let named = names[key].map { !$0.isEmpty } ?? false
+            let label = named ? FloorPlanPDF.shown(key, names) : kind + (place.map { ", \($0)" } ?? "")
+            let spoken = named ? FloorPlanPDF.shown(key, names)
+                : "the \(kind.lowercased())" + (place.map { $0.hasSuffix("wall") ? " on the \($0)" : " \($0)" } ?? "")
+            let ax = simd_make_float3(t.columns.0) * (w / 2), az = simd_make_float3(t.columns.2) * (o.dimensions.z / 2)
+            let footprint = [center - ax - az, center + ax - az, center + ax + az, center - ax + az].map { SIMD2($0.x, $0.z) }
+            out.append(UnitCheck(object: index, label: label, hasPhoto: covered,
+                                 unconfirmedShelves: unsure, key: key, front: target, normal: normal,
+                                 along: along, width: w, height: h, spoken: spoken, footprint: footprint))
         }
+        // Two the same ("Tall shelving, left wall" twice): told apart by width.
+        let counts = Dictionary(grouping: out.indices, by: { out[$0].label })
+        for (_, same) in counts where same.count > 1 {
+            for i in same { out[i].label += " (\(FloorPlanPDF.fine(out[i].width)) wide)" }
+        }
+        planWalls = room.walls.map { w in
+            let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0) * (w.dimensions.x / 2)
+            return (SIMD2(c.x - x.x, c.z - x.z), SIMD2(c.x + x.x, c.z + x.z))
+        }
+        planEntry = entry
         return out
     }
+
+    /// The saved room's walls (top view) and where the scan started, for the map beside the spots list.
+    @Published private(set) var planWalls: [(SIMD2<Float>, SIMD2<Float>)] = []
+    @Published private(set) var planEntry: simd_float4x4?
 
     /// Take a photo from the scanning camera; it's pinned on the plan where it was taken.
     func takePhoto() async -> Bool {

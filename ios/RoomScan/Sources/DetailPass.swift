@@ -1,13 +1,156 @@
+import ARKit
 import Foundation
+import UIKit
 import simd
 
 /// A unit to detail after the quick pass: where its front is, in the room's coordinates (the quick
 /// pass's), so the camera can be walked to it and what's captured lands on it in the plan.
 struct DetailTarget: Equatable {
     var object: Int              // index into the room's objects
-    var label: String            // as the plan names it ("2 Storage")
+    var label: String            // how the hints say it ("the tall shelving on the left wall")
     var front: SIMD3<Float>      // the middle of its front face
     var normal: SIMD3<Float>     // out of its front, level, unit length
+    var along = SIMD3<Float>(1, 0, 0)  // across its front, level, unit length
+    var width: Float = 0
+    var height: Float = 0
+}
+
+/// Names a unit by what it looks like and where it stands, for someone who has just walked round a
+/// stranger's room: "Tall shelving, left wall". "1 Storage" meant nothing on site. Where is told
+/// from the way in: the pose the scan started at (the person usually starts at the door).
+enum UnitNames {
+    static func kind(width: Float, height: Float, bottom: Float) -> String {
+        if bottom > 1.0 { return "High shelf" }
+        if height >= 1.5 { return "Tall shelving" }
+        if height < 1.0 { return width > 1.2 ? "Low cabinet" : "Low unit" }
+        return "Shelving"
+    }
+
+    /// Which wall, seen from the way in: "far wall", "left wall", "right wall", "near wall".
+    static func place(of p: SIMD3<Float>, entry: simd_float4x4?) -> String? {
+        guard let entry else { return nil }
+        let e = SIMD2(entry.columns.3.x, entry.columns.3.z)
+        var f = SIMD2(-entry.columns.2.x, -entry.columns.2.z)
+        guard simd_length(f) > 1e-3 else { return nil }
+        f = simd_normalize(f)
+        var v = SIMD2(p.x, p.z) - e
+        guard simd_length(v) > 0.3 else { return "by the way in" }
+        v = simd_normalize(v)
+        let ahead = simd_dot(v, f), cross = f.x * v.y - f.y * v.x
+        if ahead > 0.7 { return "far wall" }
+        if ahead < -0.5 { return "near wall" }
+        return cross > 0 ? "right wall" : "left wall"
+    }
+}
+
+/// In the camera view while detailing: the unit's front outlined where it stands, or, while it's off
+/// screen or behind the phone, an arrow at the screen's edge pointing the way to turn. The text card
+/// alone ("to your left") was slow to follow, from the left to behind and back as the person turned.
+final class DetailOverlay: UIView {
+    weak var session: ARSession?
+    var target: DetailTarget? { didSet { if target == nil { clear() } } }
+    /// From the room's coordinates to the AR session's (the photo-real pass moves the session's origin).
+    var roomToSession: simd_float4x4?
+
+    private let outline = CAShapeLayer()
+    private let arrow = CAShapeLayer()
+    private var link: CADisplayLink?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        for l in [outline, arrow] { layer.addSublayer(l) }
+        outline.strokeColor = UIColor.cyan.cgColor
+        outline.fillColor = UIColor.cyan.withAlphaComponent(0.12).cgColor
+        outline.lineWidth = 3
+        outline.lineJoin = .round
+        arrow.fillColor = UIColor.cyan.cgColor
+        arrow.strokeColor = UIColor.black.withAlphaComponent(0.3).cgColor
+        arrow.lineWidth = 1
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        outline.frame = bounds
+        arrow.frame = bounds
+    }
+
+    func start() {
+        guard link == nil else { return }
+        let l = CADisplayLink(target: self, selector: #selector(tick))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        clear()
+    }
+
+    private func clear() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outline.path = nil
+        arrow.path = nil
+        CATransaction.commit()
+    }
+
+    @objc private func tick() {
+        guard let t = target, let toSession = roomToSession, let frame = session?.currentFrame else { clear(); return }
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let orientation = window?.windowScene?.interfaceOrientation ?? .portrait
+        let cam = frame.camera
+        let vp = cam.projectionMatrix(for: orientation, viewportSize: size, zNear: 0.05, zFar: 20) * cam.viewMatrix(for: orientation)
+        let w = Float(size.width), h = Float(size.height)
+        func clip(_ p: SIMD3<Float>) -> SIMD4<Float> { vp * (toSession * SIMD4(p, 1)) }
+        func screen(_ c: SIMD4<Float>) -> CGPoint {
+            CGPoint(x: CGFloat((c.x / c.w + 1) / 2 * w), y: CGFloat((1 - c.y / c.w) / 2 * h))
+        }
+        let up = SIMD3<Float>(0, 1, 0)
+        let hw = t.along * (t.width / 2), hh = up * (t.height / 2)
+        let corners = [t.front - hw - hh, t.front + hw - hh, t.front + hw + hh, t.front - hw + hh].map(clip)
+        let centre = clip(t.front)
+        let inView = centre.w > 0.1 && {
+            let s = screen(centre)
+            return s.x > 0 && s.y > 0 && s.x < CGFloat(w) && s.y < CGFloat(h)
+        }()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if corners.allSatisfy({ $0.w > 0.1 }) {
+            let p = CGMutablePath()
+            p.addLines(between: corners.map(screen))
+            p.closeSubpath()
+            outline.path = p
+        } else {
+            outline.path = nil
+        }
+        if inView {
+            arrow.path = nil
+        } else {
+            // Toward the unit on screen. Dividing by |w| (not w) keeps the sides right for a point behind
+            // the phone, where the perspective divide would mirror them.
+            var d = CGPoint(x: CGFloat(centre.x / Swift.max(abs(centre.w), 1e-3)), y: CGFloat(-centre.y / Swift.max(abs(centre.w), 1e-3)))
+            if abs(d.x) < 1e-3 && abs(d.y) < 1e-3 { d = CGPoint(x: 1, y: 0) }
+            let len = (d.x * d.x + d.y * d.y).squareRoot()
+            let u = CGPoint(x: d.x / len, y: d.y / len)
+            // The point on an inset ellipse in that direction, the arrow pointing outward.
+            let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+            let tip = CGPoint(x: mid.x + u.x * (size.width / 2 - 36), y: mid.y + u.y * (size.height / 2 - 120))
+            let back = CGPoint(x: tip.x - u.x * 34, y: tip.y - u.y * 34)
+            let side = CGPoint(x: -u.y * 18, y: u.x * 18)
+            let p = CGMutablePath()
+            p.addLines(between: [tip, CGPoint(x: back.x + side.x, y: back.y + side.y), CGPoint(x: back.x - side.x, y: back.y - side.y)])
+            p.closeSubpath()
+            arrow.path = p
+        }
+        CATransaction.commit()
+    }
 }
 
 /// Walks the person to one unit and through what its details need: stand about a metre in front of it,
@@ -96,7 +239,7 @@ struct DetailGuide {
         case let .turn(d): return "Turn to face \(target.label), \(d)."
         case .hold: return "Hold still on \(target.label)…"
         case .tilt: return "Got its front. Now tilt slowly up and down over its shelves."
-        case .done: return "\(target.label) done."
+        case .done: return target.label.prefix(1).uppercased() + target.label.dropFirst() + " done."
         }
     }
 

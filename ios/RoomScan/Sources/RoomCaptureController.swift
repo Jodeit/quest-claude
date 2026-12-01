@@ -78,8 +78,15 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// Detailing one unit, in the photo-real pass's camera (it gives the LiDAR mesh that confirms
     /// shelves, and keeps frames in the room's coordinates): the unit, and how far through it.
     var detailTarget: DetailTarget? {
-        didSet { if detailTarget != oldValue { detailGuide = detailTarget.map { DetailGuide(target: $0) } } }
+        didSet {
+            guard detailTarget != oldValue else { return }
+            detailGuide = detailTarget.map { DetailGuide(target: $0) }
+            detailOverlay.target = detailTarget
+            if detailTarget == nil { detailOverlay.stop() } else { detailOverlay.start() }
+        }
     }
+    /// The target outlined in the camera view, or an arrow toward it.
+    private let detailOverlay = DetailOverlay()
     private var detailGuide: DetailGuide?
     var onDetail: ((DetailGuide.Step, String) -> Void)?
     /// The photo-real pass: ARKit's own mesh reconstruction after RoomPlan, in the same session.
@@ -108,6 +115,10 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         overlay.session = captureView.captureSession.arSession
         overlay.isHidden = !showsGray
         view.addSubview(overlay)
+        detailOverlay.frame = view.bounds
+        detailOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        detailOverlay.session = captureView.captureSession.arSession
+        view.addSubview(detailOverlay)
         // Camera Control and the volume buttons as a shutter. iOS may only send these to apps that
         // run their own camera session; RoomPlan runs it for us, so this is best effort.
         if #available(iOS 17.2, *) {
@@ -375,6 +386,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         let detailing = meshPass && detailGuide != nil
         if meshPass {
             // In room coordinates, so a spot revisited in a later pass keeps its stop id.
+            if detailing { detailOverlay.roomToSession = meshJump?.inverse }
             if case .normal = frame.camera.trackingState, let jump = meshJump {
                 let pose = jump * frame.camera.transform
                 stops.update(pose: pose, time: frame.timestamp)

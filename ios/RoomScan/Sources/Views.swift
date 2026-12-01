@@ -1,6 +1,7 @@
 import QuickLook
 import RoomPlan
 import SwiftUI
+import simd
 
 struct HomeView: View {
     @EnvironmentObject private var settings: ServerSettings
@@ -651,7 +652,7 @@ struct ScanScreen: View {
         case .scanning: return session.meshPassRunning ? "Detailed 3D" : session.name
         case .done where session.detailing:
             let p = session.detailPosition
-            return "Detail: \(session.detailCurrent?.target.label ?? "")" + (p.count > 1 ? " (\(p.index) of \(p.count))" : "")
+            return "\(session.detailCurrent?.label ?? "Detail")" + (p.count > 1 ? " (\(p.index) of \(p.count))" : "")
         case .processing: return "Processing \(session.name)…"
         case .done: return session.meshPassRunning ? "Detailed 3D" : "Saved \(session.name)"
         case let .failed(message): return message
@@ -834,11 +835,17 @@ struct BeforeYouLeave: View {
         let unsure = session.checklist.filter { $0.unconfirmedShelves > 0 }
         VStack(alignment: .leading, spacing: 6) {
             Text("Spots to detail").font(.subheadline.weight(.semibold))
-            ForEach(session.checklist) { unit in
+            HStack(alignment: .top, spacing: 10) {
+                SpotsMap(walls: session.planWalls, entry: session.planEntry, units: session.checklist,
+                         done: session.detailed)
+                    .frame(width: 96, height: 96)
+                VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(session.checklist.enumerated()), id: \.element.id) { n, unit in
                 let done = session.detailed.contains(unit.object) || unit.hasPhoto
                 HStack(spacing: 8) {
-                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(done ? Color.green : Color.orange)
+                    // The number on the map beside the list.
+                    Text("\(n + 1)").font(.caption2.weight(.bold)).foregroundStyle(.black)
+                        .frame(width: 16, height: 16).background(done ? Color.green : Color.orange, in: Circle())
                     Text(unit.label).font(.caption).lineLimit(2)
                     Spacer()
                     // Detail the ones where product goes: its front and shelves, in place on the plan.
@@ -856,6 +863,8 @@ struct BeforeYouLeave: View {
                     .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
                 }
             }
+                }
+            }
             if !unsure.isEmpty {
                 let names = unsure.map { $0.label.components(separatedBy: " (").first ?? $0.label }
                 Label("Confirm shelf heights with a tape: " + names.joined(separator: ", ")
@@ -865,6 +874,59 @@ struct BeforeYouLeave: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The room from above beside the spots list: its walls, each unit numbered as in the list (green once
+/// detailed), and where the scan started, turned so the way in points up the page, as the person faced.
+struct SpotsMap: View {
+    let walls: [(SIMD2<Float>, SIMD2<Float>)]
+    let entry: simd_float4x4?
+    let units: [ScanSession.UnitCheck]
+    let done: Set<Int>
+
+    var body: some View {
+        Canvas { ctx, size in
+            // Turn so the way in is up: the entry's forward (x, z) maps to (0, -1) on screen.
+            var f = SIMD2<Float>(0, -1)
+            if let e = entry {
+                let v = SIMD2(-e.columns.2.x, -e.columns.2.z)
+                if simd_length(v) > 1e-3 { f = simd_normalize(v) }
+            }
+            let right = SIMD2(-f.y, f.x)  // top view, x right and z toward the viewer: the right of f
+            func turned(_ p: SIMD2<Float>) -> SIMD2<Float> { SIMD2(simd_dot(p, right), -simd_dot(p, f)) }
+            let pts = walls.flatMap { [turned($0.0), turned($0.1)] } + units.flatMap { $0.footprint.map(turned) }
+            guard let first = pts.first else { return }
+            let lo = pts.dropFirst().reduce(first) { simd_min($0, $1) }, hi = pts.dropFirst().reduce(first) { simd_max($0, $1) }
+            let span = Swift.max(hi.x - lo.x, hi.y - lo.y, 0.5)
+            let k = CGFloat(Float(Swift.min(size.width, size.height) - 12) / span)
+            let off = CGPoint(x: (size.width - CGFloat(hi.x - lo.x) * k) / 2, y: (size.height - CGFloat(hi.y - lo.y) * k) / 2)
+            func pt(_ p: SIMD2<Float>) -> CGPoint {
+                let q = turned(p)
+                return CGPoint(x: off.x + CGFloat(q.x - lo.x) * k, y: off.y + CGFloat(q.y - lo.y) * k)
+            }
+            for w in walls {
+                var p = Path(); p.move(to: pt(w.0)); p.addLine(to: pt(w.1))
+                ctx.stroke(p, with: .color(.white), lineWidth: 2)
+            }
+            for (n, u) in units.enumerated() where u.footprint.count == 4 {
+                var p = Path(); p.addLines(u.footprint.map(pt)); p.closeSubpath()
+                let colour: Color = done.contains(u.object) || u.hasPhoto ? .green : .orange
+                ctx.fill(p, with: .color(colour.opacity(0.5)))
+                let c = u.footprint.reduce(SIMD2<Float>(0, 0), +) / 4
+                ctx.draw(Text("\(n + 1)").font(.system(size: 9, weight: .bold)).foregroundStyle(.white), at: pt(c))
+            }
+            if let e = entry {
+                // Where the scan started, a small arrow pointing the way the person faced.
+                let at = pt(SIMD2(e.columns.3.x, e.columns.3.z))
+                var p = Path()
+                p.move(to: CGPoint(x: at.x, y: at.y - 6)); p.addLine(to: CGPoint(x: at.x - 4, y: at.y + 4))
+                p.addLine(to: CGPoint(x: at.x + 4, y: at.y + 4)); p.closeSubpath()
+                ctx.fill(p, with: .color(.cyan))
+            }
+        }
+        .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityLabel("Map of the room with the spots numbered")
     }
 }
 
