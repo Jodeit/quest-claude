@@ -29,6 +29,8 @@ targets:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
            UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSCameraUsageDescription: RoomScan uses the camera and LiDAR to measure the room.
+        NSMicrophoneUsageDescription: RoomScan records the notes you say while recording a feedback session.
+        NSSpeechRecognitionUsageDescription: RoomScan writes down the notes you say in a feedback session, so they can be read with the screen.
         NSLocalNetworkUsageDescription: RoomScan sends scans to your roomscan server on this network.
         # The server is usually plain http on the LAN or a tailnet (a Quest, a Mac); allow it.
         NSAppTransportSecurity:

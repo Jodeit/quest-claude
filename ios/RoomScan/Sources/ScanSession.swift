@@ -18,6 +18,17 @@ final class ScanSession: ObservableObject, Identifiable {
             if case .done = self { return true }
             return false
         }
+
+        /// For the feedback timeline.
+        var name: String {
+            switch self {
+            case .scanning: return "scanning"
+            case .processing: return "processing"
+            case .done: return "done"
+            case let .failed(m): return "failed: \(m)"
+            case .cancelled: return "cancelled"
+            }
+        }
     }
 
     struct Counts: Equatable {
@@ -52,7 +63,11 @@ final class ScanSession: ObservableObject, Identifiable {
     @Published private(set) var meshPassRunning = false
     let controller = RoomCaptureController()
 
-    @Published private(set) var phase: Phase = .scanning
+    @Published private(set) var phase: Phase = .scanning {
+        didSet { if phase != oldValue { recorder?.event("phase", ["phase": phase.name]) } }
+    }
+    /// The feedback session being recorded with this scan, when Settings has it on.
+    let recorder: FeedbackRecorder?
     @Published private(set) var counts = Counts()
     @Published private(set) var serverStatus: String
     @Published private(set) var photoCount = 0
@@ -83,6 +98,7 @@ final class ScanSession: ObservableObject, Identifiable {
     init(name: String, settings: ServerSettings, library: ScanLibrary) {
         self.name = name
         self.library = library
+        recorder = settings.recordFeedback ? FeedbackRecorder(room: name) : nil
         client = settings.client
         live = settings.liveUpdates && client != nil
         serverStatus = client == nil ? "No server set: the scan stays on this phone."
@@ -97,10 +113,16 @@ final class ScanSession: ObservableObject, Identifiable {
             Task { @MainActor in if self?.hint != text { self?.hint = text } }
         }
         controller.onStop = { [weak self] progress in
-            Task { @MainActor in if self?.stop != progress { self?.stop = progress } }
+            Task { @MainActor in
+                if self?.stop != progress { self?.stop = progress }
+                self?.recorder?.stop(progress)
+            }
         }
         controller.onCoverage = { [weak self] snapshot in
-            Task { @MainActor in self?.coverage = snapshot }
+            Task { @MainActor in
+                self?.coverage = snapshot
+                self?.recorder?.coverage(snapshot)
+            }
         }
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
@@ -112,6 +134,7 @@ final class ScanSession: ObservableObject, Identifiable {
     func rename(to new: String) {
         let n = new.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, n != name, phase == .scanning || phase == .processing else { return }
+        recorder?.event("rename", ["from": name, "to": n])
         name = n
         renamed = true
     }
@@ -153,6 +176,7 @@ final class ScanSession: ObservableObject, Identifiable {
     func startMeshPass() {
         guard case .done = phase, !meshPassRunning else { return }
         if controller.startMeshPass() {
+            recorder?.event("phase", ["phase": "photo-real pass"])
             meshPassRunning = true
             previews = []
             coverage = nil  // the pass reports its own, from the mesh
@@ -167,6 +191,7 @@ final class ScanSession: ObservableObject, Identifiable {
         guard meshPassRunning, case let .done(saved) = phase else { return }
         let mesh = controller.finishMeshPass()
         meshPassRunning = false
+        recorder?.event("phase", ["phase": "photo-real pass finished"])
         guard let mesh else {
             serverStatus = "No mesh came through; the room is saved as it was."
             return
@@ -259,6 +284,7 @@ final class ScanSession: ObservableObject, Identifiable {
         let photo = ScanPhoto(file: String(format: "P%02d.jpg", photos.count + 1), date: Date(), pose: shot.pose)
         photos.append((photo, shot.jpeg))
         photoCount = photos.count
+        recorder?.event("photo", ["count": photos.count])
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         return true
     }
@@ -321,6 +347,7 @@ final class ScanSession: ObservableObject, Identifiable {
         guard phase != .cancelled else { return }
         switch result {
         case let .failure(error):
+            recorder?.event("error", ["where": "RoomPlan", "message": error.localizedDescription])
             phase = .failed(error.localizedDescription)
         case let .success(room):
             counts = Counts(room)

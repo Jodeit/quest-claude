@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var homePlan: URL?
     @State private var homeDollhouse: [SavedScan]?
     @State private var homeError: String?
+    @State private var feedback: [URL] = FeedbackRecorder.sessions()
 
     var body: some View {
         NavigationStack {
@@ -58,6 +59,9 @@ struct HomeView: View {
                         if let homeError { Text(homeError).font(.caption).foregroundStyle(.red) }
                     }
                 }
+                if settings.recordFeedback || !feedback.isEmpty {
+                    FeedbackSessionsSection(sessions: $feedback)
+                }
                 Section("Scans") {
                     if library.scans.isEmpty {
                         Text("Nothing scanned yet.").foregroundStyle(.secondary)
@@ -76,7 +80,7 @@ struct HomeView: View {
                 if let rooms = homeDollhouse { DollhouseView(scans: rooms) }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
-            .fullScreenCover(item: $session) { s in
+            .fullScreenCover(item: $session, onDismiss: { feedback = FeedbackRecorder.sessions() }) { s in
                 ScanScreen(session: s) { session = nil }
             }
         }
@@ -329,6 +333,12 @@ struct ScanScreen: View {
             .padding()
         }
         .animation(.easeInOut(duration: 0.25), value: session.coverage == nil)
+        .overlay(alignment: .trailing) {
+            if let rec = session.recorder { FeedbackControls(recorder: rec).padding(.trailing, 12).padding(.bottom, 120) }
+        }
+        .onAppear { session.recorder?.startScreens() }
+        .onDisappear { session.recorder?.finish() }
+        .onChange(of: tip?.text) { _, text in session.recorder?.hint(text) }
         // A tick each time RoomPlan finds something new: the scan answering back.
         .sensoryFeedback(.increase, trigger: session.counts) { old, new in new.total > old.total }
         .alert("Name the next room", isPresented: $askNext) {
@@ -375,6 +385,7 @@ struct ScanScreen: View {
             if session.phase == .scanning || session.phase == .processing {
                 // Scans start with a made-up name; tap it to name the room.
                 Button {
+                    session.recorder?.event("tap", ["button": "Rename"])
                     renameText = session.name.hasPrefix("Room ") ? "" : session.name
                     askRename = true
                 } label: {
@@ -404,18 +415,24 @@ struct ScanScreen: View {
         case .scanning:
             HStack(spacing: 12) {
                 RoundIconButton(symbol: "xmark", label: "Cancel scan") {
+                    session.recorder?.event("tap", ["button": "Cancel"])
                     session.cancel()
                     close()
                 }
                 RoundIconButton(symbol: gray ? "circle.lefthalf.filled" : "circle",
                                 label: gray ? "Hide gray for unphotographed walls" : "Show gray for unphotographed walls") {
+                    session.recorder?.event("tap", ["button": gray ? "Gray off" : "Gray on"])
                     gray.toggle()
                     session.controller.showsGray = gray
                 }
                 Spacer(minLength: 0)
-                ShutterButton(count: session.photoCount) { Task { await shoot() } }
+                ShutterButton(count: session.photoCount) {
+                    session.recorder?.event("tap", ["button": "Photo"])
+                    Task { await shoot() }
+                }
                 Spacer(minLength: 0)
                 Button {
+                    session.recorder?.event("tap", ["button": "Done", "weakWalls": session.coverage?.weakWalls ?? 0])
                     if (session.coverage?.weakWalls ?? 0) > 0 { confirmDone = true } else { session.finish() }
                 } label: {
                     Label("Done", systemImage: "checkmark")
@@ -427,14 +444,18 @@ struct ScanScreen: View {
                 .buttonBorderShape(.capsule)
                 .tint(.green)
                 .confirmationDialog(doneQuestion, isPresented: $confirmDone, titleVisibility: .visible) {
-                    Button("Keep scanning", role: .cancel) {}
-                    Button("Finish anyway") { session.finish() }
+                    Button("Keep scanning", role: .cancel) { session.recorder?.event("tap", ["button": "Keep scanning"]) }
+                    Button("Finish anyway") {
+                        session.recorder?.event("tap", ["button": "Finish anyway"])
+                        session.finish()
+                    }
                 }
             }
         case .processing:
             Text("Hold on while RoomPlan tidies up the walls.").font(.caption).foregroundStyle(.secondary)
         case .done where session.meshPassRunning:
             Button {
+                session.recorder?.event("tap", ["button": "Finish photo-real pass"])
                 session.finishMeshPass()
             } label: {
                 Label("Finish photo-real pass", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity)
@@ -445,12 +466,17 @@ struct ScanScreen: View {
             .tint(.green)
         case .done:
             HStack(spacing: 10) {
-                Button("Close", action: close).buttonStyle(.bordered)
+                Button("Close") {
+                    session.recorder?.event("tap", ["button": "Close"])
+                    close()
+                }.buttonStyle(.bordered)
                 Button {
+                    session.recorder?.event("tap", ["button": "Photo-real"])
                     session.startMeshPass()
                 } label: { Label("Photo-real", systemImage: "cube.transparent") }
                     .buttonStyle(.bordered)
                 Button {
+                    session.recorder?.event("tap", ["button": "Next room"])
                     nextName = ""
                     askNext = true
                 } label: { Label("Next room", systemImage: "arrow.right") }
@@ -725,6 +751,13 @@ struct SettingsView: View {
                          + "It prints its address and token.")
                 }
                 Section {
+                    Toggle("Record feedback sessions", isOn: $settings.recordFeedback)
+                } footer: {
+                    Text("Each scan also records what you saw (the app's screen, about once a second), what the app did "
+                         + "and what you say with the microphone button, on one timeline. Share a session from the "
+                         + "home screen to show what worked and what didn't. Stays on this phone until you share it.")
+                }
+                Section {
                     Toggle("Send while scanning", isOn: $settings.liveUpdates)
                 } footer: {
                     Text("An LLM watching the server sees the room build up and can tell you what's missing. "
@@ -759,4 +792,103 @@ struct SettingsView: View {
             check = error.localizedDescription
         }
     }
+}
+
+/// On the scan screen while a feedback session records: a REC badge with the screens kept, and a
+/// hold-to-talk button; what's heard shows beside it as it's said.
+struct FeedbackControls: View {
+    @ObservedObject var recorder: FeedbackRecorder
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(spacing: 4) {
+                Image(systemName: "record.circle").foregroundStyle(.red).symbolEffect(.pulse)
+                Text(recorder.screensAllowed == false ? "REC · no screen" : "REC \(recorder.screenCount)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            if recorder.listening, !recorder.heard.isEmpty {
+                Text(recorder.heard)
+                    .font(.footnote)
+                    .padding(8)
+                    .frame(maxWidth: 220, alignment: .trailing)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+            Image(systemName: recorder.listening ? "mic.fill" : "mic")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(recorder.listening ? .white : .primary)
+                .frame(width: 56, height: 56)
+                .background(recorder.listening ? AnyShapeStyle(Color.red) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+                .scaleEffect(recorder.listening ? 1.12 : 1)
+                .animation(.snappy, value: recorder.listening)
+                .onLongPressGesture(minimumDuration: 0.05, maximumDistance: 80, perform: {}, onPressingChanged: { pressing in
+                    if pressing { recorder.beginNote() } else { recorder.endNote() }
+                })
+                .sensoryFeedback(.start, trigger: recorder.listening) { _, new in new }
+                .accessibilityLabel("Hold to say what you think")
+                .accessibilityHint("Recorded with the screen at this moment, for feedback")
+        }
+    }
+}
+
+/// The recorded feedback sessions, to share (zipped) or delete.
+struct FeedbackSessionsSection: View {
+    @Binding var sessions: [URL]
+    @State private var shareURL: URL?
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            if sessions.isEmpty {
+                Text("None yet. The next scan records one.").foregroundStyle(.secondary)
+            }
+            ForEach(sessions, id: \.self) { dir in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title(dir)).font(.subheadline)
+                        Text(summary(dir)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        do { shareURL = try FeedbackRecorder.zip(dir) } catch { self.error = error.localizedDescription }
+                    } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.borderless)
+                }
+            }
+            .onDelete { offsets in
+                for i in offsets { try? FileManager.default.removeItem(at: sessions[i]) }
+                sessions = FeedbackRecorder.sessions()
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        } header: {
+            Text("Feedback sessions")
+        } footer: {
+            Text("Share one (.zip) to show how a scan went: the screen, what the app did and what you said.")
+        }
+        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
+    }
+
+    private func title(_ dir: URL) -> String {
+        let name = dir.lastPathComponent
+        let parts = name.split(separator: "-", maxSplits: 2).map(String.init)
+        guard parts.count >= 2, let date = Self.stamp.date(from: parts[0] + "-" + parts[1]) else { return name }
+        let room = parts.count > 2 ? parts[2].replacingOccurrences(of: "-", with: " ") : ""
+        return "\(room.isEmpty ? "Scan" : room) · \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    private func summary(_ dir: URL) -> String {
+        let screens = (try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("screens").path).count) ?? 0
+        let notes = (try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("notes").path).count) ?? 0
+        let lines = ((try? String(contentsOf: dir.appendingPathComponent("timeline.jsonl"), encoding: .utf8)) ?? "")
+            .split(separator: "\n")
+        let seconds = lines.last.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }?["t"] as? Double ?? 0
+        return "\(Int(seconds / 60))m \(Int(seconds) % 60)s · \(screens) screens · \(notes) notes"
+    }
+
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
 }

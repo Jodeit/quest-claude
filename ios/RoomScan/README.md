@@ -157,6 +157,16 @@ Scans a room with Apple's RoomPlan (LiDAR) and sends it to a **roomscan** server
   from the nearest frame that sees it). ARKit's poses mean no structure-from-motion step. Train it on
   a free GPU with [`spatial/splat/RoomScan_splat.ipynb`](../../spatial/splat/) (Kaggle or Colab,
   minutes on a T4); other trainers that read `transforms.json` (nerfstudio, Brush) take it too.
+- **Feedback sessions:** for improving the app itself. With **Settings → Record feedback sessions**
+  on, each scan also records a timeline in `Documents/Feedback/` (Files app): the app's own screen
+  about once a second (iOS asks once to allow screen capture; with a no the rest is still recorded),
+  every phase, the hint on screen and how long it stayed, coverage as it changes, stops, photos,
+  every button tapped, errors, and **notes**: hold the microphone button on the scan screen and say
+  what you think; it's transcribed on the phone and pinned to that moment, with the audio kept. The
+  home screen lists sessions to **Share** as a .zip; `scripts/feedback_review.py session.zip` turns
+  one into a page to read: each moment's events beside the screen then, notes highlighted, and a
+  summary (hints by time on screen, taps, coverage at the end). Streaming sessions live to the
+  roomscan server comes later.
 - **Sending a scan:** **More → Share scan bundle** zips the scan's folder (scan, photos, frames,
   elevations, PDF, products, names) to send on, e.g. into a Claude chat to look at what went wrong.
 - **Spot names:** **More → Name spots…** lists every object and wall as labelled on the plan

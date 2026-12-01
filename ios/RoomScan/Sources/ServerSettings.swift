@@ -14,7 +14,14 @@ final class ServerSettings: ObservableObject {
         didSet { UserDefaults.standard.set(liveUpdates, forKey: "liveUpdates") }
     }
 
+    /// Record a feedback session with each scan (FeedbackRecorder): the screen, what the app did and
+    /// spoken notes, for looking at the app's UX afterwards.
+    @Published var recordFeedback: Bool {
+        didSet { UserDefaults.standard.set(recordFeedback, forKey: "recordFeedback") }
+    }
+
     init() {
+        recordFeedback = UserDefaults.standard.bool(forKey: "recordFeedback")
         serverURL = UserDefaults.standard.string(forKey: "serverURL") ?? ""
         token = Keychain.get("token") ?? ""
         liveUpdates = UserDefaults.standard.object(forKey: "liveUpdates") as? Bool ?? true
