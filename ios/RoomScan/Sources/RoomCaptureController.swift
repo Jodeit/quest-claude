@@ -71,6 +71,17 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// reconstruct a mesh we can use? this answers it), and the mesh taken as the scan ended.
     private(set) var meshTrianglesSeen = 0
     private(set) var roomMesh: LiDARMesh?
+    /// ARKit's world map as the room's scan ended (archived), with the transform from its coordinates to
+    /// the room's: what a later visit or a follow-up after the app was closed relocalizes against, so
+    /// whatever it captures lands in its place on this room's plan. Nil until ARKit hands it over.
+    private(set) var worldMap: (data: Data, toRoom: simd_float4x4)?
+    /// Detailing one unit, in the photo-real pass's camera (it gives the LiDAR mesh that confirms
+    /// shelves, and keeps frames in the room's coordinates): the unit, and how far through it.
+    var detailTarget: DetailTarget? {
+        didSet { if detailTarget != oldValue { detailGuide = detailTarget.map { DetailGuide(target: $0) } } }
+    }
+    private var detailGuide: DetailGuide?
+    var onDetail: ((DetailGuide.Step, String) -> Void)?
     /// The photo-real pass: ARKit's own mesh reconstruction after RoomPlan, in the same session.
     private(set) var meshPass = false
     private var meshView: MeshPassView?
@@ -147,6 +158,12 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func finish() {
         guard running else { return }
         roomMesh = LiDARMesh.harvest(arSession)
+        worldMap = nil
+        let toRoom = sessionToRoom
+        arSession.getCurrentWorldMap { [weak self] map, _ in
+            guard let map, let data = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true) else { return }
+            Task { @MainActor in self?.worldMap = (data, toRoom) }
+        }
         captureView.captureSession.stop(pauseARSession: false)
         running = false
         stopKeyframes()
@@ -206,6 +223,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// Ends the photo-real pass: the mesh, joined in world coordinates.
     func finishMeshPass() -> LiDARMesh? {
         guard meshPass else { return nil }
+        detailTarget = nil
         var mesh = LiDARMesh.harvest(arSession)
         if let jump = meshJump {
             mesh?.apply(jump)
@@ -354,17 +372,26 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         }
         blurrySkipTimes.removeAll { Date().timeIntervalSince($0) > 4 }
         var stopHint: String? = nil
+        let detailing = meshPass && detailGuide != nil
         if meshPass {
             // In room coordinates, so a spot revisited in a later pass keeps its stop id.
             if case .normal = frame.camera.trackingState, let jump = meshJump {
-                stops.update(pose: jump * frame.camera.transform, time: frame.timestamp)
+                let pose = jump * frame.camera.transform
+                stops.update(pose: pose, time: frame.timestamp)
+                if var guide = detailGuide {
+                    let step = guide.update(pose: pose, time: frame.timestamp)
+                    detailGuide = guide
+                    onDetail?(step, guide.text(step))
+                }
             }
-            stopHint = stops.message(time: frame.timestamp)
+            // Detailing a unit has its own steps; the spots and their ring belong to the whole-room pass.
+            if !detailing { stopHint = stops.message(time: frame.timestamp) }
         }
-        onStop?(meshPass ? stops.progress : nil)
+        onStop?(meshPass && !detailing ? stops.progress : nil)
         let text = hints.hint(frame: frame, look: look, blurrySkipsRecently: blurrySkipTimes.count,
-                              room: meshPass ? nil : latestRoom, keyframes: frameInfo, meshPass: meshPass,
-                              inStop: meshPass && stops.inStop, stopHint: stopHint)
+                              // No storage close-up nudges in the quick pass: units are detailed after it.
+                              room: nil, keyframes: frameInfo, meshPass: meshPass,
+                              inStop: meshPass && stops.inStop && !detailing, stopHint: stopHint)
         onHint?(text)
     }
 

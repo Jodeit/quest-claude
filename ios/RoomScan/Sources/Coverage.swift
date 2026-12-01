@@ -145,27 +145,19 @@ enum Coverage {
         // Tuned on real scans: walls about 70% covered already showed clear gray gaps, and a window wall
         // the map put at 75% (once walls in the way counted) came out with a hole in its elevation.
         let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }
+        // The quick pass: its job is the room itself (walls, openings, where the units stand), the frame
+        // everything detailed later is placed in. The person is quoting an organizing job on a home
+        // visit, as an alternative to a few photos and a tape: no chasing wall photos to green, or the
+        // floor, here. Once the walls close round the room it's done; units that matter get detailed
+        // after. (A session spent 1¼ of its 2½ minutes after the room had closed, on photo coverage.)
         var hint: String?
-        let worst = target(walls, prefer: prefer, skip: skip)
-        let gaveUp = walls.contains { skip.contains($0.key) && $0.length > 0.6 && $0.fraction < 0.85 }
-        if let worst {
-            // No percentage: it ticked up every second, so the card's text kept changing under the
-            // person; the map's colour shows progress, and the text only changes with the direction.
-            hint = "Point at the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
-                + "until it turns green on the map"
-        } else if let f = floor.fraction, f < floorHintBelow {
-            hint = floorHint
-        } else if !walls.isEmpty {
-            // Covered is not finished: a corner's two walls can be fully photographed with the rest
-            // of the room still to find, and "every wall is well covered" read as "you're done".
+        if !walls.isEmpty {
             let outline = Outline.check(room)
-            hint = !outline.closed
-                ? "These \(outline.walls) wall\(outline.walls == 1 ? " is" : "s are") covered. Keep walking round the room to find the rest."
-                : gaveUp ? "That's as much of the walls as the camera can reach from here. Tap Done when you're ready."
-                : "Every wall is well covered."
+            hint = outline.closed ? "That's the whole room. Tap Done, then detail the spots where product goes."
+                : "Keep walking round the edge of the room to find the rest of its walls."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
-                                weakWalls: weak.count, floorNear: floor.fraction, target: worst?.key)
+                                weakWalls: weak.count, floorNear: floor.fraction, target: nil)
     }
 
     /// For the photo-real pass: how much of each RoomPlan wall the LiDAR mesh has reached, on a 10 cm

@@ -117,6 +117,17 @@ final class ScanLibrary: ObservableObject {
     }
 
     func meshURL(_ s: SavedScan) -> URL { folder(s).appendingPathComponent("mesh.bin") }
+
+    /// ARKit's world map from the end of the scan (an archived ARWorldMap) and, beside it, the transform
+    /// from its coordinates to the room's (16 floats, column by column). A follow-up after the app was
+    /// closed, or on a later visit, relocalizes against it to put what it captures in place on the plan.
+    func worldMapURL(_ s: SavedScan) -> URL { folder(s).appendingPathComponent("worldmap.arexperience") }
+
+    func saveWorldMap(_ data: Data, toRoom: simd_float4x4, for s: SavedScan) {
+        try? data.write(to: worldMapURL(s))
+        let m = [toRoom.columns.0, toRoom.columns.1, toRoom.columns.2, toRoom.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
+        try? encoder.encode(m).write(to: folder(s).appendingPathComponent("worldmap.json"))
+    }
     func mesh(for s: SavedScan) -> LiDARMesh? { LiDARMesh.read(from: meshURL(s)) }
 
     /// Keeps a LiDAR mesh with the scan, and any frames taken for it (the photo-real pass), first

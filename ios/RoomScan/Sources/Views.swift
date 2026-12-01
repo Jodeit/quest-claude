@@ -293,6 +293,7 @@ struct ScanScreen: View {
     @State private var confirmDone = false
     @State private var confirmFinish3D = false
     @State private var viewing3D: SavedScan?
+    @State private var tapeUnit: ScanSession.UnitCheck?
     @State private var askNext = false
     @State private var askRename = false
     @State private var gray = true
@@ -308,7 +309,7 @@ struct ScanScreen: View {
                 .ignoresSafeArea()
             Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
                 .onChange(of: session.photoCount) { flashOnce() }
-            if live, let coverage = session.coverage {
+            if live, !session.detailing, let coverage = session.coverage {
                 CoverageMap(snapshot: coverage)
                     .padding()
                     // Below RoomPlan's own instruction ("Move farther away", top centre), which the
@@ -363,6 +364,9 @@ struct ScanScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(item: $viewing3D) { scan in DollhouseView(scans: [scan]) }
+        .sheet(item: $tapeUnit) { unit in
+            if let scan = session.savedScan { MeasurementsView(scan: scan, only: unit.object) }
+        }
     }
 
     private var panel: some View {
@@ -386,7 +390,7 @@ struct ScanScreen: View {
                     .multilineTextAlignment(.leading)
             }
             if session.phase.isDone, !session.meshPassRunning, !session.checklist.isEmpty {
-                BeforeYouLeave(session: session)
+                BeforeYouLeave(session: session) { tapeUnit = $0 }
             }
             if session.phase.isDone, !session.meshPassRunning, !session.previews.isEmpty {
                 SpotPreviews(session: session)
@@ -452,7 +456,8 @@ struct ScanScreen: View {
                 Button {
                     session.recorder?.event("tap", ["button": "Done", "weakWalls": session.coverage?.weakWalls ?? 0,
                                                     "closed": session.outline?.closed ?? false])
-                    if (session.coverage?.weakWalls ?? 0) > 0 || !(session.outline?.closed ?? false) {
+                    // Only an unclosed room is worth a question in the quick pass; thin wall photos aren't.
+                    if !(session.outline?.closed ?? false) {
                         confirmDone = true
                     } else {
                         session.finish()
@@ -476,6 +481,23 @@ struct ScanScreen: View {
             }
         case .processing:
             Text("Hold on while RoomPlan tidies up the walls.").font(.caption).foregroundStyle(.secondary)
+        case .done where session.detailing:
+            HStack(spacing: 10) {
+                Button {
+                    session.recorder?.event("tap", ["button": "Skip spot"])
+                    session.skipDetail()
+                } label: { Label("Skip", systemImage: "forward.end") }
+                    .buttonStyle(.bordered)
+                Button {
+                    session.recorder?.event("tap", ["button": "Done detailing"])
+                    session.finishDetailing()
+                } label: {
+                    Label("Done", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
+            .buttonBorderShape(.capsule)
         case .done where session.meshPassRunning:
             Button {
                 let weak = session.coverage?.weakWalls ?? 0
@@ -526,7 +548,15 @@ struct ScanScreen: View {
                     session.recorder?.event("tap", ["button": "Close"])
                     close()
                 }.buttonStyle(.bordered)
-                if session.savedScan?.meshTriangles != nil {
+                if session.checklist.contains(where: { !session.detailed.contains($0.object) }) {
+                    // After the quick pass, the units: detail the ones where product goes (the list
+                    // above has a Detail per unit; this starts at the first not done and goes round).
+                    Button {
+                        session.recorder?.event("tap", ["button": "Detail spots"])
+                        session.startDetailing()
+                    } label: { Label("Detail spots", systemImage: "scope") }
+                        .buttonStyle(.bordered)
+                } else if session.savedScan?.meshTriangles != nil {
                     // Once the pass is done, the result: a session started the pass again 6 s after
                     // finishing it, apparently looking for it (the status line said "Open 3D", a
                     // button only the library row had).
@@ -563,6 +593,13 @@ struct ScanScreen: View {
     /// What to tell the person right now: the capture hint, else the coverage one, else a first step.
     private var tip: ScanTip? {
         guard live else { return nil }
+        if session.detailing {
+            // Tracking and blur warnings first; otherwise the step for the unit being detailed.
+            if let warning = session.hint { return ScanTip(warning) }
+            guard let step = session.detailText else { return nil }
+            let done = step.hasSuffix(" done.")
+            return ScanTip(step, symbol: done ? "checkmark.seal.fill" : "scope", tint: done ? .green : .cyan)
+        }
         if let text = session.hint ?? session.coverage?.hint { return ScanTip(text) }
         if session.meshPassRunning {
             // The same job the spot ring and its hints then walk through: spot by spot.
@@ -595,11 +632,6 @@ struct ScanScreen: View {
         } else if session.outline == nil {
             parts.append("No walls found yet.")
         }
-        let n = session.coverage?.weakWalls ?? 0
-        if n > 0 {
-            parts.append("\(n) wall\(n == 1 ? " is" : "s are") under 80% photographed (red or orange on the map), so "
-                + "\(n == 1 ? "its" : "their") elevation\(n == 1 ? "" : "s") will have gray gaps.")
-        }
         return parts.joined(separator: " ")
     }
 
@@ -617,6 +649,9 @@ struct ScanScreen: View {
     private var title: String {
         switch session.phase {
         case .scanning: return session.meshPassRunning ? "Detailed 3D" : session.name
+        case .done where session.detailing:
+            let p = session.detailPosition
+            return "Detail: \(session.detailCurrent?.target.label ?? "")" + (p.count > 1 ? " (\(p.index) of \(p.count))" : "")
         case .processing: return "Processing \(session.name)…"
         case .done: return session.meshPassRunning ? "Detailed 3D" : "Saved \(session.name)"
         case let .failed(message): return message
@@ -650,7 +685,7 @@ struct ScanTip: Equatable {
         else if has("tracking") || has("losing its place") || has("finding its place") || has("more detail") {
             look = ("exclamationmark.triangle.fill", .orange, true)
         }
-        else if has("good.") || has("well covered") { look = ("checkmark.seal.fill", .green, false) }
+        else if has("good.") || has("well covered") || has("whole room") { look = ("checkmark.seal.fill", .green, false) }
         else if has("all the way round") || has("tilt") { look = ("arrow.up.and.down.circle.fill", .cyan, false) }
         else if has("turn slowly") { look = ("arrow.triangle.2.circlepath", .cyan, false) }
         else if has("storage") { look = ("archivebox.fill", .purple, false) }
@@ -792,23 +827,33 @@ struct PressScale: ButtonStyle {
 /// the LiDAR mesh could not confirm.
 struct BeforeYouLeave: View {
     @ObservedObject var session: ScanSession
+    /// Opens the tape sheet for one unit.
+    var onTape: (ScanSession.UnitCheck) -> Void = { _ in }
 
     var body: some View {
         let unsure = session.checklist.filter { $0.unconfirmedShelves > 0 }
         VStack(alignment: .leading, spacing: 6) {
-            Text("Before you leave").font(.subheadline.weight(.semibold))
+            Text("Spots to detail").font(.subheadline.weight(.semibold))
             ForEach(session.checklist) { unit in
+                let done = session.detailed.contains(unit.object) || unit.hasPhoto
                 HStack(spacing: 8) {
-                    Image(systemName: unit.hasPhoto ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(unit.hasPhoto ? Color.green : Color.orange)
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(done ? Color.green : Color.orange)
                     Text(unit.label).font(.caption).lineLimit(2)
                     Spacer()
-                    if unit.hasPhoto {
-                        Text("close-up taken").font(.caption2).foregroundStyle(.secondary)
-                    } else {
-                        // A saved scan can't take a new pinned photo; the photos come from scanning.
-                        Text("Scan again to add photos").font(.caption2).foregroundStyle(.secondary)
+                    // Detail the ones where product goes: its front and shelves, in place on the plan.
+                    Button(done ? "Redo" : "Detail") {
+                        session.recorder?.event("tap", ["button": "Detail", "unit": unit.target.label])
+                        session.startDetailing(from: unit)
                     }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
+                    Button("Tape") {
+                        session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
+                        onTape(unit)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
                 }
             }
             if !unsure.isEmpty {

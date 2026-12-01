@@ -51,6 +51,13 @@ final class ScanSession: ObservableObject, Identifiable {
         var label: String
         var hasPhoto: Bool       // a pinned photo was taken close to its front, facing it
         var unconfirmedShelves: Int  // shelf edges the LiDAR mesh did not confirm (all of them without a mesh)
+        var key = ""             // the plan's key for it ("2 Storage"), as measurements are filed under
+        var front = SIMD3<Float>(0, 0, 0)   // its front face's middle, room coordinates
+        var normal = SIMD3<Float>(0, 0, 1)  // out of its front, level
+
+        var target: DetailTarget {
+            DetailTarget(object: object, label: label.components(separatedBy: " (").first ?? label, front: front, normal: normal)
+        }
     }
 
     nonisolated let id = UUID()
@@ -131,6 +138,9 @@ final class ScanSession: ObservableObject, Identifiable {
                 self?.recorder?.coverage(snapshot)
             }
         }
+        controller.onDetail = { [weak self] step, text in
+            Task { @MainActor in self?.detailStep(step, text) }
+        }
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
         }
@@ -182,6 +192,7 @@ final class ScanSession: ObservableObject, Identifiable {
         previews = []
         coverage = nil
         outline = nil
+        detailed = []
         counts = Counts()
         serverScanID = nil
         latest = nil
@@ -229,6 +240,91 @@ final class ScanSession: ObservableObject, Identifiable {
             let made = await Task.detached(priority: .userInitiated) { SpotPreview.make(frames: all) }.value
             if !meshPassRunning { previews = made }
         }
+    }
+
+    // MARK: detailing units after the quick pass
+
+    /// Walking from unit to unit after the quick pass, each one's front and shelves captured in the
+    /// room's coordinates (the photo-real pass's camera, with a guide per unit instead of spots).
+    @Published private(set) var detailing = false
+    @Published private(set) var detailText: String?
+    /// The unit being detailed and its place in the round ("2 of 3").
+    @Published private(set) var detailCurrent: UnitCheck?
+    @Published private(set) var detailPosition = (index: 0, count: 0)
+    /// Units detailed in this session (object indices).
+    @Published private(set) var detailed = Set<Int>()
+    private var detailQueue: [UnitCheck] = []
+
+    /// Starts the round at `unit` (or the first not yet detailed) and goes on through the rest.
+    func startDetailing(from unit: UnitCheck? = nil) {
+        guard case .done = phase, !meshPassRunning, !checklist.isEmpty else { return }
+        detailQueue = checklist
+        guard controller.startMeshPass() else {
+            serverStatus = "This device can't build a LiDAR mesh."
+            return
+        }
+        meshPassRunning = true
+        detailing = true
+        previews = []
+        coverage = nil
+        serverStatus = ""
+        recorder?.event("phase", ["phase": "detailing"])
+        let first = unit.flatMap { u in detailQueue.firstIndex { $0.object == u.object } }
+            ?? detailQueue.firstIndex { !detailed.contains($0.object) } ?? 0
+        detail(at: first)
+    }
+
+    private func detail(at i: Int) {
+        let unit = detailQueue[i]
+        detailCurrent = unit
+        detailPosition = (i + 1, detailQueue.count)
+        detailText = nil
+        controller.detailTarget = unit.target
+        recorder?.event("detail", ["unit": unit.target.label])
+    }
+
+    private func detailStep(_ step: DetailGuide.Step, _ text: String) {
+        guard detailing, let unit = detailCurrent else { return }
+        if text != detailText { detailText = text }
+        guard step == .done, !detailed.contains(unit.object) else { return }
+        detailed.insert(unit.object)
+        recorder?.event("detail done", ["unit": unit.target.label])
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)  // let "done" show a moment
+            if detailing, detailCurrent?.object == unit.object { nextDetail() }
+        }
+    }
+
+    /// On to the next unit not detailed yet, or the end of the round.
+    func nextDetail() {
+        guard detailing, let current = detailCurrent,
+              let i = detailQueue.firstIndex(where: { $0.object == current.object }) else { return }
+        let rest = detailQueue.indices.filter { $0 != i && !detailed.contains(detailQueue[$0].object) }
+        if let next = rest.first(where: { $0 > i }) ?? rest.first {
+            detail(at: next)
+        } else {
+            finishDetailing()
+        }
+    }
+
+    func skipDetail() {
+        if let u = detailCurrent { recorder?.event("detail skipped", ["unit": u.target.label]) }
+        nextDetail()
+    }
+
+    /// Ends the round: the mesh and the new frames are saved with the room, then its fronts and shelves
+    /// are drawn again from them (in the background, as after the quick pass).
+    func finishDetailing() {
+        guard detailing, case let .done(saved) = phase else { return }
+        detailing = false
+        detailCurrent = nil
+        detailText = nil
+        finishMeshPass()
+        let n = detailed.count
+        serverStatus = n == 0 ? "" : "Detailed \(n) spot\(n == 1 ? "" : "s"). Tape anything that needs exact sizes."
+        guard let data = try? library.json(for: saved), let room = try? JSONDecoder().decode(CapturedRoom.self, from: data)
+        else { return }
+        Task { await makeElevations(library.scans.first { $0.id == saved.id } ?? saved, room: room) }
     }
 
     /// One-tap start for a unit's missing close-up: brings the camera back up (the photo-real pass is the
@@ -295,7 +391,7 @@ final class ScanSession: ObservableObject, Identifiable {
             let key = "\(index + 1) \(FloorPlanPDF.objectLabel(o.category))"
             let size = front.map { " (\(FloorPlanPDF.fine($0.width)) wide, \(FloorPlanPDF.fine($0.height)) high)" } ?? ""
             out.append(UnitCheck(object: index, label: "\(FloorPlanPDF.shown(key, names))\(size)", hasPhoto: covered,
-                                 unconfirmedShelves: unsure))
+                                 unconfirmedShelves: unsure, key: key, front: target, normal: normal))
         }
         return out
     }
@@ -422,6 +518,13 @@ final class ScanSession: ObservableObject, Identifiable {
                 serverStatus = "Saved here; sending failed: \(error.localizedDescription)"
             }
             library.update(saved)
+        }
+        // ARKit's world map, for placing follow-ups in this room later (it usually arrives within a
+        // second of Done, well before RoomPlan has finished processing; wait briefly if not).
+        for _ in 0..<20 where controller.worldMap == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if let map = controller.worldMap {
+            library.saveWorldMap(map.data, toRoom: map.toRoom, for: saved)
+            recorder?.event("world map", ["bytes": map.data.count])
         }
         // The LiDAR mesh, if RoomPlan's session had one (and how much it saw either way).
         saved.roomPlanMeshTriangles = controller.meshTrianglesSeen

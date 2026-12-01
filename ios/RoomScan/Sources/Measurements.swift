@@ -82,6 +82,8 @@ struct MeasurementsView: View {
     @EnvironmentObject private var library: ScanLibrary
     @Environment(\.dismiss) private var dismiss
     let scan: SavedScan
+    /// Just this object's measurements (an index into the room's objects), as after detailing it.
+    var only: Int? = nil
 
     struct Row: Identifiable {
         let id: String   // the key
@@ -159,10 +161,12 @@ struct MeasurementsView: View {
         let saved = library.measurements(for: scan)
         let fronts = library.storageFronts(for: scan).map { $0.0 }
         var out: [(String, [Row])] = []
-        out.append(("Walls", room.walls.indices.map { i in
-            Row(id: "Wall W\(i + 1)", label: FloorPlanPDF.shown("Wall W\(i + 1)", names), estimate: room.walls[i].dimensions.x)
-        }))
-        for (i, o) in room.objects.enumerated() {
+        if only == nil {
+            out.append(("Walls", room.walls.indices.map { i in
+                Row(id: "Wall W\(i + 1)", label: FloorPlanPDF.shown("Wall W\(i + 1)", names), estimate: room.walls[i].dimensions.x)
+            }))
+        }
+        for (i, o) in room.objects.enumerated() where only == nil || only == i {
             let spot = "\(i + 1) \(FloorPlanPDF.objectLabel(o.category))"
             var rows = [Row(id: "\(spot)|width", label: "Width", estimate: o.dimensions.x),
                         Row(id: "\(spot)|depth", label: "Depth", estimate: o.dimensions.z),
