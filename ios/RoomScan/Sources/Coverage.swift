@@ -131,8 +131,10 @@ enum Coverage {
         let weak = walls.filter { $0.length > 0.6 && $0.fraction < 0.8 }
         var hint: String?
         if let worst = walls.filter({ $0.length > 0.6 && $0.fraction < 0.85 }).min(by: { $0.fraction < $1.fraction }) {
-            hint = "Point at the red wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
-                + "(\(Int(worst.fraction * 100))%)"
+            // No percentage: it ticked up every second, so the card's text kept changing under the
+            // person; the map's colour shows progress, and the text only changes with the direction.
+            hint = "Point at the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)) "
+                + "until it turns green on the map"
         } else if let f = floor.fraction, f < floorHintBelow {
             hint = floorHint
         } else if !walls.isEmpty {
@@ -210,7 +212,7 @@ enum Coverage {
         var hint: String?
         if let worst = walls.filter({ $0.length > 0.6 && $0.fraction < 0.85 }).min(by: { $0.fraction < $1.fraction }) {
             hint = "Fill in the wall \(direction(of: (worst.a + worst.b) / 2, from: flatCam, heading: heading)): "
-                + "the 3D scan has gaps there (\(Int(worst.fraction * 100))%). Go closer, into corners and shelves."
+                + "the 3D scan has gaps there. Go closer, into corners and shelves, until it turns green on the map."
         } else if let f = floor.fraction, f < floorHintBelow {
             hint = floorHint
         } else if !walls.isEmpty {
@@ -331,6 +333,13 @@ enum Coverage {
 
 /// The walls from above, turned so the way the phone points is up, coloured by coverage.
 struct CoverageMap: View {
+    /// Three colours, not a gradient: a hint naming a wall "until it turns green" has to mean the
+    /// same thing on the map (a gradient showed 75% as green while the hint still named the wall).
+    /// Green from 85%, where the hints stop asking; orange below, red under half.
+    static func color(_ fraction: Float) -> Color {
+        fraction >= 0.85 ? .green : fraction >= 0.5 ? .orange : .red
+    }
+
     let snapshot: CoverageSnapshot
 
     var body: some View {
@@ -356,8 +365,7 @@ struct CoverageMap: View {
                     var path = Path()
                     path.move(to: pt(w.a))
                     path.addLine(to: pt(w.b))
-                    let hue = Double(Swift.min(1, w.fraction / 0.9)) * 0.33  // red .. green at 90%
-                    ctx.stroke(path, with: .color(Color(hue: hue, saturation: 0.9, brightness: 0.95)),
+                    ctx.stroke(path, with: .color(CoverageMap.color(w.fraction)),
                                style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 }
                 var wedge = Path()

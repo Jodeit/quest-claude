@@ -337,7 +337,7 @@ final class ScanSession: ObservableObject, Identifiable {
                 // which is drawing the camera.
                 let body = try await Task.detached(priority: .utility) { try JSONEncoder().encode(room) }.value
                 try await send(body, live: true)
-                serverStatus = "Live: sent \(Date().formatted(date: .omitted, time: .standard))"
+                serverStatus = "Live: sending as you scan"  // no clock: it changed every couple of seconds
             } catch {
                 serverStatus = "Live update failed: \(error.localizedDescription)"
             }
@@ -397,7 +397,7 @@ final class ScanSession: ObservableObject, Identifiable {
                 try await send(body, live: false)
                 saved.serverScanID = serverScanID
                 saved.uploadError = nil
-                serverStatus = "On the server as \(serverScanID ?? "?")"
+                serverStatus = "Sent to the server."  // its id is on the saved scan, for whoever needs it
             } catch {
                 saved.uploadError = error.localizedDescription
                 serverStatus = "Saved here; sending failed: \(error.localizedDescription)"
