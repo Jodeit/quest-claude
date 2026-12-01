@@ -397,6 +397,8 @@ struct CoverageMap: View {
     }
 
     let snapshot: CoverageSnapshot
+    /// The room scan's own map (photo coverage there is no longer the job); the 3D pass keeps its colours.
+    private var quickPass: Bool { snapshot.label == "Wall photos" }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -421,7 +423,9 @@ struct CoverageMap: View {
                     var path = Path()
                     path.move(to: pt(w.a))
                     path.addLine(to: pt(w.b))
-                    ctx.stroke(path, with: .color(CoverageMap.color(w.fraction)),
+                    // The quick pass shows the room taking shape, walls in white: its coverage colours
+                    // read as work left (red, orange) beside a hint saying the room was done.
+                    ctx.stroke(path, with: .color(quickPass ? .white : CoverageMap.color(w.fraction)),
                                style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 }
                 var wedge = Path()
@@ -433,7 +437,8 @@ struct CoverageMap: View {
                 ctx.fill(Path(ellipseIn: CGRect(x: mid.x - 4, y: mid.y - 4, width: 8, height: 8)), with: .color(.white))
             }
             .frame(width: 130, height: 130)
-            Text("\(snapshot.label) \(Int(snapshot.overall * 100))%").font(.caption2.weight(.semibold))
+            Text(quickPass ? "\(snapshot.walls.count) wall\(snapshot.walls.count == 1 ? "" : "s")"
+                 : "\(snapshot.label) \(Int(snapshot.overall * 100))%").font(.caption2.weight(.semibold))
         }
         .padding(8)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))

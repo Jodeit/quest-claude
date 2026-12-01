@@ -170,6 +170,7 @@ final class ScanSession: ObservableObject, Identifiable {
 
     func finish() {
         guard phase == .scanning else { return }
+        closedAtDone = outline?.closed ?? false
         phase = .processing
         controller.finish()
     }
@@ -434,8 +435,12 @@ final class ScanSession: ObservableObject, Identifiable {
     /// The saved room's walls don't close round it: a corner, or a room with a side still missing.
     var savedLooksIncomplete: Bool {
         guard phase.isDone, let outline else { return false }
-        return !outline.closed
+        // RoomPlan's processed room can differ from the live one (a session went from 6 walls, closed,
+        // to 9 with two loose ends at a closet), and the warning then pushed "Scan again" at a room
+        // that was fine. Closed when Done was tapped counts.
+        return !outline.closed && !closedAtDone
     }
+    private var closedAtDone = false
 
     private func pump() {
         guard !sending, phase == .scanning, let room = latest else { return }

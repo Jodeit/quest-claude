@@ -48,8 +48,9 @@ struct DetailGuide {
         if held {
             pitchLow = Swift.min(pitchLow, pitch)
             pitchHigh = Swift.max(pitchHigh, pitch)
-            // About 35° of tilt in all, or eight seconds: enough for the mesh to see the shelf tops.
-            return pitchHigh - pitchLow > 0.6 || time - tiltSince > 8 ? .done : .tilt
+            // About 23° of tilt in all, or five seconds. (35° and eight seconds: in a feedback session
+            // no unit reached the tilt, and each waited out the eight seconds.)
+            return pitchHigh - pitchLow > 0.4 || time - tiltSince > 5 ? .done : .tilt
         }
 
         let toFront = SIMD2(target.front.x - cam.x, target.front.z - cam.z)
@@ -65,12 +66,16 @@ struct DetailGuide {
             anchor = nil
             return .stepBack
         }
-        if simd_dot(towards, flat) < 0.85 {
+        let facing = simd_dot(towards, flat)
+        if facing < 0.85 {
             anchor = nil
-            return .turn(Self.direction(towards, heading: flat))
+            // Nearly facing it: "a little to your left", not "turn to face it, ahead" (which a session showed).
+            let side = Self.direction(towards, heading: flat)
+            return .turn(facing > 0.5 ? "a little " + (side == "ahead" ? "to your right" : side) : side)
         }
-        // Facing it from a good distance: hold still a second.
-        if let a = anchor, simd_distance(a.position, cam) < 0.08, abs(Self.wrap(yaw - a.yaw)) < 0.15 {
+        // Facing it from a good distance: hold still a second. Loose enough to hold looking up at a
+        // high shelf: 8 cm and 9° kept restarting the second for a closet's top shelf.
+        if let a = anchor, simd_distance(a.position, cam) < 0.12, abs(Self.wrap(yaw - a.yaw)) < 0.25 {
             if time - a.since >= 1 {
                 held = true
                 tiltSince = time
