@@ -338,6 +338,7 @@ struct ScanScreen: View {
     @State private var askRename = false
     @State private var nextName = ""
     @State private var renameText = ""
+    @AppStorage(Dollhouse.sizesKey) private var showSizes = false
 
     /// The camera is live: the RoomPlan scan, or the photo-real pass after it.
     private var live: Bool { session.phase == .scanning || session.meshPassRunning }
@@ -415,6 +416,28 @@ struct ScanScreen: View {
                     .padding(.bottom, live ? 120 : 0).padding(.top, live ? 0 : 90)
             }
         }
+        // Sizes on the camera view: walls' lengths, units' width × depth × height. Left side, middle:
+        // clear of RoomPlan's instructions (top), the map (top right) and the stop ring (top left).
+        .overlay(alignment: .leading) {
+            if live {
+                Button {
+                    showSizes.toggle()
+                    session.recorder?.event("tap", ["button": showSizes ? "Show sizes" : "Hide sizes"])
+                } label: {
+                    Image(systemName: showSizes ? "ruler.fill" : "ruler")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 48, height: 48)
+                        .background(showSizes ? AnyShapeStyle(Color.yellow.opacity(0.85)) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+                        .foregroundStyle(showSizes ? .black : .primary)
+                }
+                .accessibilityLabel(showSizes ? "Hide sizes" : "Show sizes")
+                .padding(.leading, 12)
+            }
+        }
+        .onAppear {
+            session.controller.showSizes = showSizes
+        }
+        .onChange(of: showSizes) { _, on in session.controller.showSizes = on }
         .onAppear { session.recorder?.startScreens() }
         .onDisappear { session.recorder?.finish() }
         .onChange(of: tip?.text) { _, text in session.recorder?.hint(text) }

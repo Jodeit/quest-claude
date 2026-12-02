@@ -92,6 +92,31 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     }
     /// The target outlined in the camera view, or an arrow toward it.
     private let detailOverlay = DetailOverlay()
+    /// Walls' and units' sizes over the camera, when the person turns Sizes on.
+    private let sizesOverlay = SizesOverlay()
+    var showSizes = false {
+        didSet {
+            detailOverlay.showSizes = showSizes
+            syncSizes()
+        }
+    }
+    /// The spots added by hand, sized with the rest in the photo-real pass.
+    var sizeSpots: [AddedSpot] = [] { didSet { sized = nil; syncSizes() } }
+    /// RoomPlan's updates so far, and what the overlay's items were made from.
+    private var roomUpdates = 0
+    private var sized: (updates: Int, meshPass: Bool)?
+
+    /// Four times a second while the camera's live: what the sizes overlay shows, and where.
+    private func syncSizes() {
+        let live = running || meshPass
+        sizesOverlay.running = showSizes && live
+        guard showSizes, live else { return }
+        sizesOverlay.roomToSession = meshPass ? meshJump?.inverse : sessionToRoom.inverse
+        if sized?.updates != roomUpdates || sized?.meshPass != meshPass {
+            sized = (roomUpdates, meshPass)
+            sizesOverlay.items = SizesOverlay.items(room: latestRoom, added: meshPass ? sizeSpots : [])
+        }
+    }
     /// Adding a spot RoomPlan missed, by tracing it: the person runs the crosshair along its front edge
     /// and taps Add point at one end, at each corner and at the other end. Where the LiDAR's raycast meets
     /// the edge gives the points, in room coordinates; each straight run becomes a spot (a closet shelf
@@ -317,6 +342,10 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         detailOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         detailOverlay.session = captureView.captureSession.arSession
         view.addSubview(detailOverlay)
+        sizesOverlay.frame = view.bounds
+        sizesOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        sizesOverlay.session = captureView.captureSession.arSession
+        view.insertSubview(sizesOverlay, belowSubview: detailOverlay)
         // Camera Control and the volume buttons as a shutter. iOS may only send these to apps that
         // run their own camera session; RoomPlan runs it for us, so this is best effort.
         if #available(iOS 17.2, *) {
@@ -381,6 +410,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         captureView.captureSession.stop(pauseARSession: false)
         running = false
         stopKeyframes()
+        syncSizes()
     }
 
     /// Scan another room in the same camera session: the rooms come out in one coordinate system,
@@ -504,6 +534,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         // room's scan starts RoomPlan on it, which picks up from the same place.
         arSession.pause()
         meshPaused = true
+        syncSizes()
         return mesh
     }
 
@@ -682,6 +713,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     /// Four times a second: the most useful thing to tell the person scanning (see CaptureHints).
     private func updateHint() {
+        syncSizes()
         guard running || meshPass, let frame = arSession.currentFrame else { return }
         if !lookBusy, Date().timeIntervalSince(lookTime) > 1 {
             lookBusy = true
@@ -936,6 +968,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
         DispatchQueue.main.async {
             self.latestRoom = room
+            self.roomUpdates += 1
             self.onLiveUpdate?(room)
         }
     }

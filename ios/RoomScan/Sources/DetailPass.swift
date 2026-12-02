@@ -1,4 +1,5 @@
 import ARKit
+import RoomPlan
 import Foundation
 import UIKit
 import simd
@@ -93,10 +94,10 @@ final class DetailOverlay: UIView {
     private let dots = CAShapeLayer()
     private let band = CAShapeLayer()
     private var link: CADisplayLink?
-    /// Sizes on the overlay, in feet and inches (or centimetres): each traced edge, the one to the
-    /// crosshair, and the unit being detailed's width and height.
-    private var labels: [UILabel] = []
-    private var labelsUsed = 0
+    /// Sizes on the overlay when the person has Sizes on, in feet and inches (or centimetres): each
+    /// traced edge, the one to the crosshair, and the unit being detailed's width and height.
+    var showSizes = false
+    private lazy var labels = LabelPool(in: self)
     private let units = Units(imperial: ScanMeasurements.imperial)
 
     override init(frame: CGRect) {
@@ -145,36 +146,11 @@ final class DetailOverlay: UIView {
         clear()
     }
 
-    private func label(_ text: String, at p: CGPoint) {
-        if labelsUsed == labels.count {
-            let l = UILabel()
-            l.font = .monospacedDigitSystemFont(ofSize: 14, weight: .bold)
-            l.textColor = .white
-            l.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-            l.textAlignment = .center
-            l.layer.cornerRadius = 6
-            l.layer.masksToBounds = true
-            addSubview(l)
-            labels.append(l)
-        }
-        let l = labels[labelsUsed]
-        labelsUsed += 1
-        l.text = text
-        let size = l.intrinsicContentSize
-        l.bounds = CGRect(x: 0, y: 0, width: size.width + 10, height: size.height + 4)
-        l.center = p
-        l.isHidden = false
-    }
-
-    /// Hides the labels this frame didn't use.
-    private func endLabels() {
-        for l in labels[labelsUsed...] { l.isHidden = true }
-        labelsUsed = 0
-    }
+    private func label(_ text: String, at p: CGPoint) { if showSizes { labels.put(text, at: p) } }
+    private func endLabels() { labels.end() }
 
     private func clear() {
-        labelsUsed = 0
-        endLabels()
+        labels.end()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for l in [outline, arrow, traced, band, dots] { l.path = nil }
@@ -401,5 +377,113 @@ struct DetailGuide {
         while a > .pi { a -= 2 * .pi }
         while a < -.pi { a += 2 * .pi }
         return a
+    }
+}
+
+/// Labels on the camera view, reused frame to frame: put the ones this frame needs, then end() hides the rest.
+final class LabelPool {
+    private weak var view: UIView?
+    private var labels: [UILabel] = []
+    private var used = 0
+
+    init(in view: UIView) { self.view = view }
+
+    func put(_ text: String, at p: CGPoint, size: CGFloat = 14) {
+        if used == labels.count {
+            let l = UILabel()
+            l.textColor = .white
+            l.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+            l.textAlignment = .center
+            l.layer.cornerRadius = 6
+            l.layer.masksToBounds = true
+            view?.addSubview(l)
+            labels.append(l)
+        }
+        let l = labels[used]
+        used += 1
+        l.font = .monospacedDigitSystemFont(ofSize: size, weight: .bold)
+        l.text = text
+        let fit = l.intrinsicContentSize
+        l.bounds = CGRect(x: 0, y: 0, width: fit.width + 10, height: fit.height + 4)
+        l.center = p
+        l.isHidden = false
+    }
+
+    func end() {
+        for l in labels[used...] { l.isHidden = true }
+        used = 0
+    }
+}
+
+/// Sizes over the camera view, when the person turns Sizes on: each wall's length and each unit's
+/// width × depth × height (RoomPlan's, and the spots added by hand), in feet and inches (or centimetres
+/// outside the US). In the room's coordinates, drawn through `roomToSession`.
+final class SizesOverlay: UIView {
+    weak var session: ARSession?
+    var roomToSession: simd_float4x4?
+    struct Item { var at: SIMD3<Float>; var text: String; var wall: Bool }
+    var items: [Item] = []
+    private lazy var labels = LabelPool(in: self)
+    private var link: CADisplayLink?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    var running: Bool {
+        get { link != nil }
+        set {
+            if newValue, link == nil {
+                let l = CADisplayLink(target: self, selector: #selector(tick))
+                l.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)
+                l.add(to: .main, forMode: .common)
+                link = l
+            } else if !newValue {
+                link?.invalidate()
+                link = nil
+                labels.end()
+            }
+        }
+    }
+
+    /// The items for a room as RoomPlan has it, and the spots added by hand.
+    static func items(room: CapturedRoom?, added: [AddedSpot]) -> [Item] {
+        let units = Units(imperial: ScanMeasurements.imperial)
+        func size(_ w: Float, _ d: Float, _ h: Float) -> String { "\(units.ftIn(w)) × \(units.ftIn(d)) × \(units.ftIn(h))" }
+        var out: [Item] = []
+        for w in room?.walls ?? [] {
+            out.append(Item(at: simd_make_float3(w.transform.columns.3), text: units.ftIn(w.dimensions.x), wall: true))
+        }
+        for o in room?.objects ?? [] {
+            out.append(Item(at: simd_make_float3(o.transform.columns.3),
+                            text: size(o.dimensions.x, o.dimensions.z, o.dimensions.y), wall: false))
+        }
+        for a in added {
+            out.append(Item(at: a.frontPoint, text: size(a.width, a.depth, a.height), wall: false))
+        }
+        return out
+    }
+
+    @objc private func tick() {
+        guard let toSession = roomToSession, let frame = session?.currentFrame, !items.isEmpty else { labels.end(); return }
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let orientation = window?.windowScene?.interfaceOrientation ?? .portrait
+        let cam = frame.camera
+        let vp = cam.projectionMatrix(for: orientation, viewportSize: size, zNear: 0.05, zFar: 20) * cam.viewMatrix(for: orientation)
+        let eye = simd_make_float3(cam.transform.columns.3)
+        for item in items {
+            let p = toSession * SIMD4(item.at, 1)
+            guard simd_distance(simd_make_float3(p), eye) < 7 else { continue }
+            let c = vp * p
+            guard c.w > 0.1 else { continue }
+            let x = CGFloat((c.x / c.w + 1) / 2) * size.width, y = CGFloat((1 - c.y / c.w) / 2) * size.height
+            guard x > 20, y > 60, x < size.width - 20, y < size.height - 60 else { continue }
+            labels.put(item.text, at: CGPoint(x: x, y: y), size: item.wall ? 15 : 13)
+        }
+        labels.end()
     }
 }

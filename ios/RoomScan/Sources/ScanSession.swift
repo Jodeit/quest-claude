@@ -248,7 +248,8 @@ final class ScanSession: ObservableObject, Identifiable {
 
     /// After a room is saved: sweep it again while ARKit builds its LiDAR mesh, for the photo-real model.
     func startMeshPass() {
-        guard case .done = phase, !meshPassRunning else { return }
+        guard case let .done(saved) = phase, !meshPassRunning else { return }
+        controller.sizeSpots = library.addedSpots(for: saved)
         if controller.startMeshPass() {
             recorder?.event("phase", ["phase": "photo-real pass"])
             meshPassRunning = true
@@ -304,6 +305,7 @@ final class ScanSession: ObservableObject, Identifiable {
     func startDetailing(from unit: UnitCheck? = nil) {
         guard case .done = phase, !meshPassRunning, !checklist.isEmpty else { return }
         detailQueue = checklist
+        if let saved = savedScan { controller.sizeSpots = library.addedSpots(for: saved) }
         guard controller.startMeshPass() else {
             serverStatus = "This device can't build a LiDAR mesh."
             return
@@ -377,6 +379,7 @@ final class ScanSession: ObservableObject, Identifiable {
         if !detailing {
             guard case .done = phase, !meshPassRunning else { return }
             detailQueue = checklist
+            if let saved = savedScan { controller.sizeSpots = library.addedSpots(for: saved) }
             guard controller.startMeshPass() else {
                 serverStatus = "This device can't build a LiDAR mesh."
                 return
@@ -450,6 +453,7 @@ final class ScanSession: ObservableObject, Identifiable {
                                            "front": [s.front.x, s.front.y, s.front.z].map { ($0 * 100).rounded() / 100 }])
         }
         library.saveAddedSpots(spots, for: saved)
+        controller.sizeSpots = spots
         addingSpot = false
         checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
         let units = added.compactMap { a in checklist.first { $0.object == a.object } }

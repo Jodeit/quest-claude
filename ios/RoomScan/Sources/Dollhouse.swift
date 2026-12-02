@@ -187,6 +187,10 @@ enum Dollhouse {
                 tag.name = "tag:\(r):\(i)"
                 root.addChildNode(tag)
             }
+            if let size = sizeTag(o.dimensions.x, o.dimensions.z, o.dimensions.y) {
+                size.simdPosition = simd_make_float3(o.transform.columns.3)
+                root.addChildNode(size)
+            }
         }
 
         // Spots added by hand, drawn as RoomPlan draws its units: a box standing against its wall with its
@@ -219,6 +223,10 @@ enum Dollhouse {
                 tag.simdPosition = a.center + SIMD3(0, a.height / 2 + 0.12, 0)
                 tag.name = "tag:added:\(r):\(a.object)"
                 root.addChildNode(tag)
+            }
+            if let size = sizeTag(a.width, a.depth, a.height) {
+                size.simdPosition = a.center
+                root.addChildNode(size)
             }
         }
 
@@ -320,6 +328,29 @@ enum Dollhouse {
         return UIImage(cgImage: image)
     }
 
+    /// A unit's width × depth × height in its middle, seen through its box; hidden until Sizes is on
+    /// (see showSizes).
+    static func sizeText(_ m: Float) -> String { Units(imperial: ScanMeasurements.imperial).ftIn(m) }
+
+    static func sizeTag(_ w: Float, _ d: Float, _ h: Float) -> SCNNode? {
+        let units = Units(imperial: ScanMeasurements.imperial)
+        guard let node = label("\(units.ftIn(w)) × \(units.ftIn(d)) × \(units.ftIn(h))", height: 0.09) else { return nil }
+        node.name = sizeName
+        node.renderingOrder = 12
+        node.enumerateHierarchy { n, _ in n.geometry?.firstMaterial?.readsFromDepthBuffer = false }
+        node.isHidden = !UserDefaults.standard.bool(forKey: sizesKey)
+        return node
+    }
+
+    /// Whether sizes show: on the camera view while scanning and in the 3D views. One setting for all.
+    static let sizesKey = "showSizes"
+    static let sizeName = "size"
+
+    /// Shows or hides the size tags (and wall dimension lines) in a built scene.
+    static func showSizes(_ root: SCNNode, _ on: Bool) {
+        root.enumerateChildNodes { n, _ in if n.name == sizeName { n.isHidden = !on } }
+    }
+
     /// A name tag that always faces the viewer.
     static func label(_ text: String, height: CGFloat = 0.11) -> SCNNode? {
         let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 36, weight: .semibold),
@@ -371,6 +402,7 @@ struct DollhouseView: View {
     @State private var measureName = ""
     @State private var askName = false
     @State private var showMeasurements: SavedScan?
+    @AppStorage(Dollhouse.sizesKey) private var showSizes = false
 
     var body: some View {
         NavigationStack {
@@ -414,6 +446,12 @@ struct DollhouseView: View {
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button {
+                        showSizes.toggle()
+                    } label: { Label(showSizes ? "Hide sizes" : "Sizes", systemImage: showSizes ? "ruler.fill" : "ruler") }
+                    .disabled(model == nil)
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button {
                         showMeasurements = scans.first
                     } label: { Label("Measurements", systemImage: "list.number") }
                 }
@@ -424,6 +462,7 @@ struct DollhouseView: View {
                     .disabled(model == nil)
                 }
             }
+            .onChange(of: showSizes) { _, on in if let model { Dollhouse.showSizes(model.scene.rootNode, on) } }
             .sheet(item: $usdzURL) { url in ShareSheet(items: [url]) }
             .quickLookPreview($photoURL)
             .sheet(item: $showMeasurements) { scan in MeasurementsView(scan: scan) }
@@ -464,6 +503,7 @@ struct DollhouseView: View {
                                                                            SIMD3(m.b[0], m.b[1], m.b[2]), text: text))
                 }
             }
+            Dollhouse.showSizes(built.scene.rootNode, showSizes)
             model = built
         } catch {
             failure = "Couldn't read the scan: \(error.localizedDescription)"
@@ -558,6 +598,7 @@ struct RoomPreview: View {
     var onUnit: (ScanSession.UnitCheck) -> Void = { _ in }
     @State private var model: Dollhouse.Model?
     @State private var hidden: [String] = []
+    @AppStorage(Dollhouse.sizesKey) private var showSizes = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -573,6 +614,11 @@ struct RoomPreview: View {
                     .font(.caption2)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
+                Button {
+                    showSizes.toggle()
+                } label: { Label(showSizes ? "Hide sizes" : "Show sizes", systemImage: "ruler") }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                 if !hidden.isEmpty {
                     Button {
                         for name in hidden { model?.scene.rootNode.childNode(withName: name, recursively: false)?.isHidden = false }
@@ -585,6 +631,7 @@ struct RoomPreview: View {
             .padding(.top, 56)
         }
         .task(id: version) { await load() }
+        .onChange(of: showSizes) { _, on in if let model { Dollhouse.showSizes(model.scene.rootNode, on) } }
     }
 
     /// A wall: hidden, to see in past it ("tap a wall and hide it"). A unit: offered for detailing.
@@ -657,7 +704,9 @@ struct RoomPreview: View {
             inward.y = 0
             inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
             let a = SIMD3(c.x - x.x, floorY + 0.03, c.z - x.z) + inward, b = SIMD3(c.x + x.x, floorY + 0.03, c.z + x.z) + inward
-            built.scene.rootNode.addChildNode(Dollhouse.measureNode(a, b, text: FloorPlanPDF.fine(w.dimensions.x), tag: 0.24))
+            let dim = Dollhouse.measureNode(a, b, text: Dollhouse.sizeText(w.dimensions.x), tag: 0.24)
+            dim.name = Dollhouse.sizeName
+            built.scene.rootNode.addChildNode(dim)
         }
         // From higher up and further back than the dollhouse's corner view: the whole room in the space
         // above the panel, looking down into it (from the corner, close up, it showed one wall's top).
@@ -672,9 +721,12 @@ struct RoomPreview: View {
             inward.y = 0
             inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
             let foot = SIMD3(c.x - x.x, floorY, c.z - x.z) + inward
-            built.scene.rootNode.addChildNode(Dollhouse.measureNode(foot, foot + SIMD3(0, w.dimensions.y, 0),
-                                                                   text: "Ceiling " + FloorPlanPDF.fine(w.dimensions.y), tag: 0.24))
+            let dim = Dollhouse.measureNode(foot, foot + SIMD3(0, w.dimensions.y, 0),
+                                            text: "Ceiling " + Dollhouse.sizeText(w.dimensions.y), tag: 0.24)
+            dim.name = Dollhouse.sizeName
+            built.scene.rootNode.addChildNode(dim)
         }
+        Dollhouse.showSizes(built.scene.rootNode, showSizes)
         model = built
     }
 }
@@ -717,7 +769,7 @@ extension Dollhouse {
         let model = await Task.detached(priority: .utility) { build([part]) }.value
         // No name tags at this size; looking steeply down into the room from above one side, close enough
         // that the room fills the picture (it was a speck in the middle).
-        model.scene.rootNode.childNodes.filter { $0.name?.hasPrefix("tag:") == true }.forEach { $0.removeFromParentNode() }
+        model.scene.rootNode.childNodes.filter { $0.name?.hasPrefix("tag:") == true || $0.name == sizeName }.forEach { $0.removeFromParentNode() }
         let centres = room.walls.map { simd_make_float3($0.transform.columns.3) }
         let reach = centres.map { simd_distance($0, model.center) }.max() ?? 2
         let r = Swift.max(1.6, reach * 1.25)
