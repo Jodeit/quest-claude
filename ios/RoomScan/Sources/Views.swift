@@ -300,7 +300,6 @@ struct ScanScreen: View {
     @State private var spotName = ""
     @State private var askNext = false
     @State private var askRename = false
-    @State private var gray = true
     @State private var nextName = ""
     @State private var renameText = ""
 
@@ -461,12 +460,6 @@ struct ScanScreen: View {
                     session.recorder?.event("tap", ["button": "Cancel"])
                     session.cancel()
                     close()
-                }
-                RoundIconButton(symbol: gray ? "circle.lefthalf.filled" : "circle",
-                                label: gray ? "Hide gray for unphotographed walls" : "Show gray for unphotographed walls") {
-                    session.recorder?.event("tap", ["button": gray ? "Gray off" : "Gray on"])
-                    gray.toggle()
-                    session.controller.showsGray = gray
                 }
                 Spacer(minLength: 0)
                 ShutterButton(count: session.photoCount) {

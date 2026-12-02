@@ -60,9 +60,11 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     private var captureView: RoomCaptureView!
     private var overlay: CoverageOverlay!
 
-    /// Gray where the walls haven't been photographed yet; on by default, a button on the scan screen.
-    var showsGray = true {
-        didSet { overlay?.isHidden = !showsGray }
+    /// Gray where the walls aren't covered yet: only in the whole-room detailed 3D, where that is the job.
+    /// The quick pass has RoomPlan's own white wall outlines (all it needs, the owner found), and
+    /// detailing a unit has the mesh's blue polygons, cleaner without a gray wash over them.
+    private func updateGray() {
+        overlay?.isHidden = !(meshPass && detailGuide == nil && !placingSpot)
     }
     private var running = false
     private let ciContext = CIContext()
@@ -82,6 +84,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             guard detailTarget != oldValue else { return }
             detailGuide = detailTarget.map { DetailGuide(target: $0, holding: detailHolding) }
             detailHolding = false
+            updateGray()
             detailOverlay.target = detailTarget
             if detailTarget == nil { detailOverlay.stop() } else { detailOverlay.start() }
         }
@@ -91,7 +94,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// Adding a spot RoomPlan missed: once the person holds still facing it, where the middle of the
     /// screen meets it (the LiDAR's raycast) becomes its front, in room coordinates, with its out-facing
     /// direction (toward the person, level).
-    var placingSpot = false { didSet { placeAnchor = nil } }
+    var placingSpot = false { didSet { placeAnchor = nil; updateGray() } }
     /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
     var detailHolding = false
     var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>) -> Void)?
@@ -147,7 +150,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         overlay = CoverageOverlay(frame: view.bounds)
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlay.session = captureView.captureSession.arSession
-        overlay.isHidden = !showsGray
+        overlay.isHidden = true  // see updateGray
         view.addSubview(overlay)
         detailOverlay.frame = view.bounds
         detailOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -249,6 +252,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         view.insertSubview(v, belowSubview: overlay)
         meshView = v
         meshPass = true
+        updateGray()
         lastKey = nil
         lastPoll = nil
         coverageTarget = nil  // the mesh's weak walls aren't the photos' weak walls
@@ -276,6 +280,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             sessionToRoom = jump
         }
         meshPass = false
+        updateGray()
         pollTask?.cancel()
         pollTask = nil
         overlay.stop()
