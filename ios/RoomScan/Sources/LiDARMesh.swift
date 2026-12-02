@@ -331,7 +331,7 @@ struct LiDARMesh {
 
         var choice = Self.frameChoices(positions: positions, cams: cams, weight: weight, centre: centre, normal: normal, keep: keep,
                                        faces: faces)
-        Self.tidy(choice: &choice, keep: &keep, faces: faces)
+        Self.tidy(choice: &choice, keep: &keep, faces: faces, positions: positions)
 
         // Two nodes' worth of geometry: three vertices per triangle (vertices sit in different
         // frames' textures), wound to face the camera that painted them.
@@ -432,14 +432,7 @@ struct LiDARMesh {
         // Smooth, like texturing tools' label smoothing: neighbouring triangles painted from different
         // frames make speckle, so a triangle takes the frame most of its edge neighbours use, among its
         // top three scoring at least 60% of its best (on a real scan this took out most of the speckle).
-        var neighbours = [[Int]](repeating: [], count: tri)
-        var firstByEdge = [UInt64: Int]()
-        for t in 0..<tri {
-            for (a, b) in [(faces[t * 3], faces[t * 3 + 1]), (faces[t * 3 + 1], faces[t * 3 + 2]), (faces[t * 3 + 2], faces[t * 3])] {
-                let key = UInt64(Swift.min(a, b)) << 32 | UInt64(Swift.max(a, b))
-                if let other = firstByEdge[key] { neighbours[t].append(other); neighbours[other].append(t) } else { firstByEdge[key] = t }
-            }
-        }
+        let neighbours = edgeNeighbours(faces, tri: tri, positions: positions)
         for _ in 0..<3 {
             var next = choice
             for t in 0..<tri where top[t][0].1 >= 0 {
@@ -455,12 +448,24 @@ struct LiDARMesh {
         return choice
     }
 
-    /// Each triangle's neighbours across its edges.
-    static func edgeNeighbours(_ faces: [UInt32], tri: Int) -> [[Int]] {
+    /// Each triangle's neighbours across its edges. ARKit's mesh comes in chunks whose shared edges have
+    /// their points twice, so points within 2 mm of each other count as one (unwelded, every seam looked
+    /// like an edge of the mesh, and tidying cut dotted lines of holes along them).
+    static func edgeNeighbours(_ faces: [UInt32], tri: Int, positions: [SIMD3<Float>]? = nil) -> [[Int]] {
+        var weld = [UInt32](0..<UInt32(positions?.count ?? 0))
+        if let positions {
+            var byCell = [SIMD3<Int32>: UInt32]()
+            for (i, p) in positions.enumerated() {
+                let cell = SIMD3<Int32>((p / 0.002).rounded(.toNearestOrAwayFromZero))
+                if let first = byCell[cell] { weld[i] = first } else { byCell[cell] = UInt32(i) }
+            }
+        }
+        func id(_ v: UInt32) -> UInt32 { Int(v) < weld.count ? weld[Int(v)] : v }
         var neighbours = [[Int]](repeating: [], count: tri)
         var firstByEdge = [UInt64: Int]()
         for t in 0..<tri {
-            for (a, b) in [(faces[t * 3], faces[t * 3 + 1]), (faces[t * 3 + 1], faces[t * 3 + 2]), (faces[t * 3 + 2], faces[t * 3])] {
+            let f = (id(faces[t * 3]), id(faces[t * 3 + 1]), id(faces[t * 3 + 2]))
+            for (a, b) in [(f.0, f.1), (f.1, f.2), (f.2, f.0)] where a != b {
                 let key = UInt64(Swift.min(a, b)) << 32 | UInt64(Swift.max(a, b))
                 if let other = firstByEdge[key] { neighbours[t].append(other); neighbours[other].append(t) } else { firstByEdge[key] = t }
             }
@@ -471,10 +476,10 @@ struct LiDARMesh {
     /// Cleans up what made the model look rough ("lots of jagged edges"): the ragged fringe where the
     /// LiDAR's mesh runs out (triangles hanging on by one edge), loose bits floating in the air, and
     /// light grey specks where a triangle had no photo of its own (it takes a neighbour's).
-    static func tidy(choice: inout [Int], keep: inout [Bool], faces: [UInt32]) {
+    static func tidy(choice: inout [Int], keep: inout [Bool], faces: [UInt32], positions: [SIMD3<Float>]) {
         let tri = choice.count
         guard faces.count == tri * 3 else { return }
-        let nb = edgeNeighbours(faces, tri: tri)
+        let nb = edgeNeighbours(faces, tri: tri, positions: positions)
         for _ in 0..<2 {
             let drop = (0..<tri).filter { t in keep[t] && nb[t].filter { keep[$0] }.count <= 1 }
             for t in drop { keep[t] = false }

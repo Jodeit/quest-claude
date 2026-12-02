@@ -14,7 +14,8 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
-    scheme: {}  # a shared scheme, so CI can archive it
+    scheme:  # a shared scheme, so CI can archive it
+      testTargets: [RoomScanTests]
     info:
       path: Info.plist
       properties:
@@ -46,3 +47,15 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ENABLE_PREVIEWS: NO
+  # Renders a scan pulled off the phone (render-scan.sh), to tune the 3D model without
+  # scanning again. Runs in the simulator: xcodebuild test with TEST_RUNNER_SCAN_DIR / _OUT_DIR.
+  RoomScanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: RoomScan
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ai.roomscan.tests

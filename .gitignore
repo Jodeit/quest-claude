@@ -9,3 +9,4 @@ dist/
 spatial/.venv/
 __pycache__/
 .pytest_cache/
+ios/RoomScan/renders/

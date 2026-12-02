@@ -63,6 +63,12 @@ final class ScanLibrary: ObservableObject {
         reload()
     }
 
+    /// Scans somewhere else: a copy pulled off the phone, for the renders in Tests/.
+    init(root: URL) {
+        self.root = root
+        reload()
+    }
+
     func folder(_ s: SavedScan) -> URL { root.appendingPathComponent(s.id, isDirectory: true) }
     func jsonURL(_ s: SavedScan) -> URL { folder(s).appendingPathComponent("room.json") }
     func usdzURL(_ s: SavedScan) -> URL { folder(s).appendingPathComponent("room.usdz") }
