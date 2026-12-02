@@ -31,6 +31,55 @@ final class RenderScan: XCTestCase {
         let started = Date()
         let model = Dollhouse.build([part])
         let seconds = Date().timeIntervalSince(started)
+        // SHELVES=1: what ShelfFinder finds from points along every wall, drawn in as boxes with their boards.
+        var found: [ShelfFinder.Unit] = []
+        if env["SHELVES"] == "1", let mesh = part.mesh {
+            let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
+            let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max()
+            let axes = room.walls.map { simd_make_float3($0.transform.columns.0) }
+            for w in room.walls {
+                let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0)
+                var inward = simd_normalize(SIMD3(model.center.x - c.x, 0, model.center.z - c.z))
+                let n = simd_normalize(simd_cross(x, SIMD3<Float>(0, 1, 0)))
+                inward = simd_dot(n, inward) > 0 ? n : -n
+                for s in stride(from: -w.dimensions.x / 2 + 0.2, through: w.dimensions.x / 2 - 0.2, by: 0.3) {
+                    // SHELF_Y: only from these heights (as if tapping one shelf's edge), else every 30 cm.
+                    let heights = env["SHELF_Y"].map { $0.split(separator: ",").compactMap { Float($0) } }
+                        ?? Array(stride(from: floorY + 0.4, through: (ceilingY ?? floorY + 2.4) - 0.2, by: 0.3))
+                    for h in heights {
+                        var q = c + x * s + inward * 0.25
+                        q.y = h
+                        guard let u = ShelfFinder.find(positions: mesh.positions, faces: mesh.faces, point: q, look: -inward,
+                                                       wallAxes: axes, floorY: floorY, ceilingY: ceilingY) else { continue }
+                        if !found.contains(where: { simd_distance($0.front, u.front) < 0.25 && simd_dot($0.normal, u.normal) > 0.9 }) {
+                            found.append(u)
+                        }
+                    }
+                }
+            }
+            for u in found {
+                let box = SCNBox(width: CGFloat(u.width), height: CGFloat(u.height), length: CGFloat(u.depth), chamferRadius: 0)
+                let m = SCNMaterial()
+                m.diffuse.contents = UIColor.systemPink.withAlphaComponent(0.25)
+                m.fillMode = .lines
+                box.materials = [m]
+                let node = SCNNode(geometry: box)
+                let ctr = u.front - u.normal * (u.depth / 2)
+                node.simdTransform = simd_float4x4(SIMD4(u.along, 0), SIMD4(0, 1, 0, 0), SIMD4(u.normal, 0), SIMD4(ctr, 1))
+                model.scene.rootNode.addChildNode(node)
+                for b in u.boards {
+                    let plane = SCNBox(width: CGFloat(u.width), height: 0.01, length: CGFloat(u.depth), chamferRadius: 0)
+                    let bm = SCNMaterial()
+                    bm.diffuse.contents = UIColor.systemYellow
+                    bm.lightingModel = .constant
+                    plane.materials = [bm]
+                    let bn = SCNNode(geometry: plane)
+                    bn.simdTransform = simd_float4x4(SIMD4(u.along, 0), SIMD4(0, 1, 0, 0), SIMD4(u.normal, 0), SIMD4(ctr.x, b, ctr.z, 1))
+                    bn.opacity = 0.8
+                    model.scene.rootNode.addChildNode(bn)
+                }
+            }
+        }
         // DOUBLE=1: every surface drawn from both sides, to tell holes (missing mesh) from surfaces facing away.
         if env["DOUBLE"] == "1" {
             model.scene.rootNode.enumerateHierarchy { node, _ in node.geometry?.materials.forEach { $0.isDoubleSided = true } }
@@ -71,7 +120,26 @@ final class RenderScan: XCTestCase {
             let image = renderer.snapshot(atTime: 0, with: CGSize(width: 1170, height: 1560), antialiasingMode: .multisampling4X)
             try XCTUnwrap(image.pngData()).write(to: outURL.appendingPathComponent("\(name).png"))
         }
-        let info = "scan \(scan.id): built in \(String(format: "%.1f", seconds)) s, \(views.count) views\n"
+        var hist = ""
+        if env["SHELVES"] == "1", let mesh = part.mesh {
+            // Level area by height (4 cm bins), up- and down-facing: where the boards are.
+            var up = [Int: Float](), down = [Int: Float]()
+            for t in 0..<mesh.triangleCount {
+                let a = mesh.positions[Int(mesh.faces[t * 3])], b = mesh.positions[Int(mesh.faces[t * 3 + 1])], c = mesh.positions[Int(mesh.faces[t * 3 + 2])]
+                let cr = simd_cross(b - a, c - a), l = simd_length(cr)
+                guard l > 1e-8, abs(cr.y / l) > 0.92 else { continue }
+                let k = Int((((a.y + b.y + c.y) / 3) / 0.04).rounded(.down))
+                if cr.y > 0 { up[k, default: 0] += l / 2 } else { down[k, default: 0] += l / 2 }
+            }
+            for k in Set(up.keys).union(down.keys).sorted() where (up[k] ?? 0) + (down[k] ?? 0) > 0.02 {
+                hist += String(format: "  y %.2f: up %.2f m2, down %.2f m2\n", Float(k) * 0.04, up[k] ?? 0, down[k] ?? 0)
+            }
+        }
+        var info = hist + "scan \(scan.id): built in \(String(format: "%.1f", seconds)) s, \(views.count) views\n"
+        for u in found {
+            info += "unit: \(u.summary), \(Int(u.height * 100)) cm high, boards at "
+                + u.boards.map { String(format: "%.2f", $0) }.joined(separator: " ") + "\n"
+        }
         try info.write(to: outURL.appendingPathComponent("info.txt"), atomically: true, encoding: .utf8)
     }
 }

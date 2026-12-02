@@ -148,8 +148,19 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onDetail = { [weak self] step, text in
             Task { @MainActor in self?.detailStep(step, text) }
         }
-        controller.onSpotPlaced = { [weak self] front, normal, width, height in
-            Task { @MainActor in self?.spotPlaced(front: front, normal: normal, width: width, height: height) }
+        controller.onSpotPlaced = { [weak self] front, normal, width, height, depth in
+            Task { @MainActor in self?.spotPlaced(front: front, normal: normal, width: width, height: height, depth: depth) }
+        }
+        controller.onSpotProposal = { [weak self] unit in
+            Task { @MainActor in
+                guard let self else { return }
+                self.spotProposal = unit != nil
+                if let unit {
+                    self.recorder?.event("shelf found", ["summary": unit.summary, "width": (unit.width * 100).rounded() / 100,
+                                                         "height": (unit.height * 100).rounded() / 100,
+                                                         "boards": unit.boards.map { ($0 * 100).rounded() / 100 }])
+                }
+            }
         }
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
@@ -359,9 +370,22 @@ final class ScanSession: ObservableObject, Identifiable {
         addingSpot = true
         detailCurrent = nil
         controller.detailTarget = nil
+        controller.wallAxes = planWalls.compactMap { w in
+            let d = w.1 - w.0
+            return simd_length(d) > 0.1 ? simd_normalize(SIMD3(d.x, 0, d.y)) : nil
+        }
+        controller.floorY = planFloorY
         controller.placingSpot = true
         detailText = RoomCaptureController.firstMarkText
         recorder?.event("add spot", [:])
+    }
+
+    /// The LiDAR mesh found shelving at the first mark: offered as the spot ("Use this").
+    @Published private(set) var spotProposal = false
+
+    func acceptSpotProposal() {
+        recorder?.event("tap", ["button": "Use this"])
+        controller.acceptProposal()
     }
 
     /// The crosshair's corner, marked (Add spot): the second one places the spot.
@@ -371,7 +395,7 @@ final class ScanSession: ObservableObject, Identifiable {
         recorder?.event("corner", ["ok": ok])
     }
 
-    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float) {
+    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float, depth: Float) {
         guard addingSpot, case let .done(saved) = phase else { return }
         var spots = library.addedSpots(for: saved)
         let id = (spots.map(\.id).max() ?? 0) + 1
@@ -381,7 +405,7 @@ final class ScanSession: ObservableObject, Identifiable {
         let place = UnitNames.place(of: front, entry: planEntry)
         let spot = AddedSpot(id: id, name: kind + (place.map { ", \($0)" } ?? ""),
                              front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z],
-                             width: width, height: height)
+                             width: width, height: height, depth: depth)
         spots.append(spot)
         library.saveAddedSpots(spots, for: saved)
         recorder?.event("spot added", ["id": id, "name": spot.name, "width": (width * 100).rounded() / 100,

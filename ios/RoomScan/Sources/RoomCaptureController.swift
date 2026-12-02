@@ -96,10 +96,54 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// and taps Mark, then its bottom-right. Where the LiDAR's raycast meets them gives its front's size
     /// and place in room coordinates. (Marking its middle alone left its size a guess, and its shelves
     /// were read from the wrong patch: "the divides were off".)
-    var placingSpot = false { didSet { corners = []; updateGray() } }
+    var placingSpot = false { didSet { corners = []; clearProposal(); updateGray() } }
+    /// What the shelf finder needs of the room: its walls' directions, floor and ceiling heights.
+    var wallAxes: [SIMD3<Float>] = []
+    var floorY: Float = 0
+    var ceilingY: Float?
+    /// The shelving the LiDAR mesh shows at the first mark, offered to the person (nil: none found).
+    var onSpotProposal: ((ShelfFinder.Unit?) -> Void)?
+    private(set) var proposal: ShelfFinder.Unit?
+
+    /// After the first mark: the mesh asked what's there (off the main thread: a few hundred thousand
+    /// triangles), and what it finds outlined in the camera view.
+    private func proposeShelf(at p: SIMD3<Float>, jump: simd_float4x4) {
+        let anchors = LiDARMesh.meshAnchors(arSession)
+        let look = SIMD3<Float>(lastLook.x, 0, lastLook.y), axes = wallAxes, floor = floorY, ceiling = ceilingY
+        Task { @MainActor [weak self] in
+            let unit = await Task.detached(priority: .userInitiated) { () -> ShelfFinder.Unit? in
+                guard var mesh = LiDARMesh.harvest(anchors: anchors) else { return nil }
+                mesh.apply(jump)
+                return ShelfFinder.find(positions: mesh.positions, faces: mesh.faces, point: p, look: look,
+                                        wallAxes: axes, floorY: floor, ceilingY: ceiling)
+            }.value
+            guard let self, self.placingSpot, self.corners == [p] else { return }
+            self.proposal = unit
+            if let unit, self.detailTarget == nil {
+                self.detailOverlay.target = DetailTarget(object: -1, label: "", front: unit.front, normal: unit.normal,
+                                                         along: unit.along, width: unit.width, height: unit.height)
+                self.detailOverlay.start()
+            }
+            self.onSpotProposal?(unit)
+        }
+    }
+
+    private func clearProposal() {
+        guard proposal != nil else { return }
+        proposal = nil
+        if detailTarget == nil { detailOverlay.stop() }
+        onSpotProposal?(nil)
+    }
+
+    /// The person took what the mesh showed.
+    func acceptProposal() {
+        guard placingSpot, let u = proposal else { return }
+        placingSpot = false
+        onSpotPlaced?(u.front, u.normal, u.width, u.height, u.depth)
+    }
     /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
     var detailHolding = false
-    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float) -> Void)?
+    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float, _ depth: Float) -> Void)?
     private var corners: [SIMD3<Float>] = []
     private var lastLook = SIMD2<Float>(0, -1)
 
@@ -111,6 +155,10 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         // A failed mark's reason stays up a few seconds (it was replaced at once, so nothing said why).
         if let p = markProblem, frame.timestamp < p.until {
             onDetail?(.hold, p.text)
+            return
+        }
+        if let u = proposal {
+            onDetail?(.hold, "Found \(u.summary): outlined. Tap Use this, or aim at its other end and tap Mark corner.")
             return
         }
         onDetail?(.hold, corners.isEmpty ? Self.firstMarkText : "Now aim at its other end and tap Mark corner.")
@@ -141,7 +189,11 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         }
         markProblem = nil
         corners.append(p)
-        guard corners.count == 2 else { return true }
+        guard corners.count == 2 else {
+            proposeShelf(at: p, jump: jump)
+            return true
+        }
+        clearProposal()  // marking the other end instead
         let a = corners[0], b = corners[1]
         var span = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
         let width = simd_length(span)
@@ -162,7 +214,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         let nearer = simd_dot(a, normal) > simd_dot(b, normal) ? a : b
         front += normal * (simd_dot(nearer - front, normal))
         placingSpot = false
-        onSpotPlaced?(front, normal, width, height)
+        onSpotPlaced?(front, normal, width, height, 0.4)
         return true
     }
     private var detailGuide: DetailGuide?

@@ -591,11 +591,22 @@ struct ScanScreen: View {
                 if session.addingSpot {
                     // Two taps, top-left then bottom-right, give its real size (the default size had a
                     // shelf's divides read off the wrong patch of wall).
-                    Button {
-                        session.recorder?.event("tap", ["button": "Mark corner"])
-                        session.markCorner()
-                    } label: { Label("Mark corner", systemImage: "scope") }
-                        .buttonStyle(.borderedProminent)
+                    if session.spotProposal {
+                        // The shelving the LiDAR found at the first mark, outlined in the camera view.
+                        Button { session.acceptSpotProposal() } label: { Label("Use this", systemImage: "checkmark.circle") }
+                            .buttonStyle(.borderedProminent)
+                        Button {
+                            session.recorder?.event("tap", ["button": "Mark corner"])
+                            session.markCorner()
+                        } label: { Label("Mark end", systemImage: "scope") }
+                            .buttonStyle(.bordered)
+                    } else {
+                        Button {
+                            session.recorder?.event("tap", ["button": "Mark corner"])
+                            session.markCorner()
+                        } label: { Label("Mark corner", systemImage: "scope") }
+                            .buttonStyle(.borderedProminent)
+                    }
                 } else {
                     // A unit RoomPlan missed ("Didn't catch the shelf on the right"): stand in front of it.
                     Button {
@@ -604,14 +615,16 @@ struct ScanScreen: View {
                     } label: { Label("Add spot", systemImage: "plus") }
                         .buttonStyle(.bordered)
                 }
-                Button {
-                    session.recorder?.event("tap", ["button": "Done detailing"])
-                    session.finishDetailing()
-                } label: {
-                    Label("Done", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
+                if !session.spotProposal {  // room for Use this and Mark end
+                    Button {
+                        session.recorder?.event("tap", ["button": "Done detailing"])
+                        session.finishDetailing()
+                    } label: {
+                        Label("Done", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
             }
             .buttonBorderShape(.capsule)
         case .done where session.meshPassRunning:
