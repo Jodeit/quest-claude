@@ -33,7 +33,7 @@ final class RenderScan: XCTestCase {
         let part = Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
                                   photos: library.photos(for: scan).map { $0.0 },
                                   names: library.names(for: scan), floor: library.floorImage(for: scan),
-                                  mesh: library.mesh(for: scan),
+                                  mesh: env["NOMESH"] == "1" ? nil : library.mesh(for: scan),
                                   // FRAMES=F or M: only the quick pass's frames, or only the 3D pass's.
                                   frames: library.keyframes(for: scan).filter { env["FRAMES"].map($0.1.lastPathComponent.hasPrefix) ?? true },
                                   added: library.addedSpots(for: scan))

@@ -403,6 +403,10 @@ struct DollhouseView: View {
     @State private var askName = false
     @State private var showMeasurements: SavedScan?
     @AppStorage(Dollhouse.sizesKey) private var showSizes = false
+    /// The LiDAR mesh painted from the camera frames, in place of RoomPlan's walls and boxes. Off by default:
+    /// in a cluttered closet it came out torn, each little triangle painted from another frame ("dollhouse
+    /// looks like garbage"); the clean model, its walls carrying their photos, reads at a glance.
+    @AppStorage("dollhouseMesh") private var showMesh = false
 
     var body: some View {
         NavigationStack {
@@ -446,6 +450,12 @@ struct DollhouseView: View {
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button {
+                        showMesh.toggle()
+                    } label: { Label(showMesh ? "Clean" : "Mesh", systemImage: showMesh ? "cube" : "cube.transparent.fill") }
+                    .disabled(model == nil)
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button {
                         showSizes.toggle()
                     } label: { Label(showSizes ? "Hide sizes" : "Sizes", systemImage: showSizes ? "ruler.fill" : "ruler") }
                     .disabled(model == nil)
@@ -473,7 +483,10 @@ struct DollhouseView: View {
             } message: {
                 if let p = pending { Text("≈ \(FloorPlanPDF.fine(simd_distance(p.a, p.b))) in the model. Add the tape measurement later under Measurements.") }
             }
-            .task { await load() }
+            .task(id: showMesh) {
+                model = nil
+                await load()
+            }
         }
     }
 
@@ -490,7 +503,8 @@ struct DollhouseView: View {
                 parts.append(Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
                                             photos: library.photos(for: scan).map { $0.0 },
                                             names: library.names(for: scan), floor: library.floorImage(for: scan),
-                                            mesh: library.mesh(for: scan), frames: library.keyframes(for: scan),
+                                            mesh: showMesh ? library.mesh(for: scan) : nil,
+                                            frames: showMesh ? library.keyframes(for: scan) : [],
                                             added: library.addedSpots(for: scan)))
             }
             let ready = parts
