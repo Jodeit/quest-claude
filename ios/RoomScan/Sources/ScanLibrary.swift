@@ -29,14 +29,18 @@ struct SavedScan: Identifiable, Codable, Hashable {
     @MainActor var feedbackFolder: URL? {
         let sessions = FeedbackRecorder.sessions()
         if let id = feedbackSession { return sessions.first { $0.lastPathComponent == id } }
+        return sessions.first(where: isAttempt)
+    }
+
+    /// A feedback session for a room of this name, started within half an hour before it was saved: its
+    /// own, or an attempt at the same room given up on (Room 1 started, cancelled, started again).
+    func isAttempt(_ dir: URL) -> Bool {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
         let room = name.replacingOccurrences(of: " ", with: "-")
-        return sessions.first { dir in
-            let parts = dir.lastPathComponent.split(separator: "-", maxSplits: 2).map(String.init)
-            guard parts.count == 3, parts[2] == room, let start = f.date(from: parts[0] + "-" + parts[1]) else { return false }
-            return start <= date && date.timeIntervalSince(start) < 1800
-        }
+        let parts = dir.lastPathComponent.split(separator: "-", maxSplits: 2).map(String.init)
+        guard parts.count == 3, parts[2] == room, let start = f.date(from: parts[0] + "-" + parts[1]) else { return false }
+        return start <= date && date.timeIntervalSince(start) < 1800
     }
 }
 
@@ -354,8 +358,12 @@ final class ScanLibrary: ObservableObject {
 
     /// The scan and the feedback session recorded with it ("when I delete a scan it should delete the
     /// feedback too").
+    /// Also the attempts at that room it was saved after, unless they're another scan's: deleting a scan
+    /// left them under "Feedback without a scan".
     @MainActor func delete(_ scan: SavedScan) {
-        if let feedback = scan.feedbackFolder { try? FileManager.default.removeItem(at: feedback) }
+        let others = Set(scans.filter { $0.id != scan.id }.compactMap(\.feedbackFolder))
+        let mine = FeedbackRecorder.sessions().filter { $0 == scan.feedbackFolder || scan.isAttempt($0) }
+        for dir in mine where !others.contains(dir) { try? FileManager.default.removeItem(at: dir) }
         try? FileManager.default.removeItem(at: folder(scan))
         reload()
     }

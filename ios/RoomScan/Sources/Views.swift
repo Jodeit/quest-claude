@@ -69,6 +69,7 @@ struct HomeView: View {
                     }
                     .onDelete { offsets in
                         offsets.map { library.scans[$0] }.forEach(library.delete)
+                        feedback = FeedbackRecorder.sessions()  // else its session lingered, listed as scanless
                     }
                 }
             }
