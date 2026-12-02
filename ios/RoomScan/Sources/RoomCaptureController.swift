@@ -92,145 +92,194 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     }
     /// The target outlined in the camera view, or an arrow toward it.
     private let detailOverlay = DetailOverlay()
-    /// Adding a spot RoomPlan missed, by two corners: the person aims the crosshair at its top-left corner
-    /// and taps Mark, then its bottom-right. Where the LiDAR's raycast meets them gives its front's size
-    /// and place in room coordinates. (Marking its middle alone left its size a guess, and its shelves
-    /// were read from the wrong patch: "the divides were off".)
-    var placingSpot = false { didSet { corners = []; clearProposal(); updateGray() } }
+    /// Adding a spot RoomPlan missed, by tracing it: the person runs the crosshair along its front edge
+    /// and taps Add point at one end, at each corner and at the other end. Where the LiDAR's raycast meets
+    /// the edge gives the points, in room coordinates; each straight run becomes a spot (a closet shelf
+    /// wrapping three walls is three). RoomPlan has no way to add or trace an object, so this is ARKit's.
+    /// (Two end marks only fitted a straight shelf: "needs to be more dynamic than just an end to end".)
+    var placingSpot = false {
+        didSet {
+            trace = []
+            aim = nil
+            tracing = false
+            updateGray()
+            if placingSpot { detailOverlay.start() } else if detailTarget == nil { detailOverlay.stop() }
+            syncTrace()
+        }
+    }
     /// What the shelf finder needs of the room: its walls' directions, floor and ceiling heights.
     var wallAxes: [SIMD3<Float>] = []
     var floorY: Float = 0
     var ceilingY: Float?
-    /// The shelving the LiDAR mesh shows at the first mark, offered to the person (nil: none found).
-    var onSpotProposal: ((ShelfFinder.Unit?) -> Void)?
-    private(set) var proposal: ShelfFinder.Unit?
+    /// The points traced so far (room coordinates), with where the camera stood for each (its front faces there).
+    private var trace: [(p: SIMD3<Float>, cam: SIMD3<Float>)] = []
+    /// Where the crosshair meets a surface now: the line from the last point runs to it.
+    private var aim: SIMD3<Float>?
+    private var lastAimTime: TimeInterval = 0
+    /// Finishing: the mesh being read for the segments' depths.
+    private var tracing = false
+    /// The trace's points, its length in metres: for the buttons and the card.
+    var onTrace: ((_ points: Int, _ length: Float) -> Void)?
 
-    /// After the first mark: the mesh asked what's there (off the main thread: a few hundred thousand
-    /// triangles), and what it finds outlined in the camera view.
-    private func proposeShelf(at p: SIMD3<Float>, jump: simd_float4x4) {
-        let anchors = LiDARMesh.meshAnchors(arSession)
-        let look = SIMD3<Float>(lastLook.x, 0, lastLook.y), axes = wallAxes, floor = floorY, ceiling = ceilingY
-        Task { @MainActor [weak self] in
-            let unit = await Task.detached(priority: .userInitiated) { () -> ShelfFinder.Unit? in
-                guard var mesh = LiDARMesh.harvest(anchors: anchors) else { return nil }
-                mesh.apply(jump)
-                return ShelfFinder.find(positions: mesh.positions, faces: mesh.faces, point: p, look: look,
-                                        wallAxes: axes, floorY: floor, ceilingY: ceiling)
-            }.value
-            guard let self, self.placingSpot, self.corners == [p] else { return }
-            self.proposal = unit
-            if let unit, self.detailTarget == nil {
-                self.detailOverlay.target = DetailTarget(object: -1, label: "", front: unit.front, normal: unit.normal,
-                                                         along: unit.along, width: unit.width, height: unit.height)
-                self.detailOverlay.start()
-            }
-            self.onSpotProposal?(unit)
-        }
+    struct PlacedSpot {
+        var front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float, depth: Float
+        var boards: [Float]?  // the shelf boards the LiDAR mesh confirmed (nil: only traced, its depth a guess)
     }
-
-    private func clearProposal() {
-        guard proposal != nil else { return }
-        proposal = nil
-        if detailTarget == nil { detailOverlay.stop() }
-        onSpotProposal?(nil)
-    }
-
-    /// The person took what the mesh showed.
-    func acceptProposal() {
-        guard placingSpot, let u = proposal else { return }
-        placingSpot = false
-        onSpotPlaced?(u.front, u.normal, u.width, u.height, u.depth, u.boards)
-    }
+    var onSpotsPlaced: (([PlacedSpot]) -> Void)?
     /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
     var detailHolding = false
-    /// boards: the shelf boards' heights the LiDAR mesh confirmed (nil: only marked, its depth a guess).
-    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float, _ depth: Float,
-                        _ boards: [Float]?) -> Void)?
-    private var corners: [SIMD3<Float>] = []
     private var lastLook = SIMD2<Float>(0, -1)
+
+    private func syncTrace() {
+        detailOverlay.trace = trace.map(\.p)
+        detailOverlay.aim = placingSpot && !tracing ? aim : nil
+        var length: Float = 0
+        for i in trace.indices.dropFirst() { length += simd_distance(trace[i - 1].p, trace[i].p) }
+        onTrace?(trace.count, length)
+    }
 
     private func placeStep(_ frame: ARFrame, jump: simd_float4x4) {
         let pose = jump * frame.camera.transform
         let look = -simd_make_float3(pose.columns.2)
         let flat = SIMD2(look.x, look.z)
         if simd_length(flat) > 1e-4 { lastLook = simd_normalize(flat) }
-        // A failed mark's reason stays up a few seconds (it was replaced at once, so nothing said why).
+        if frame.timestamp - lastAimTime > 0.1 {  // the rubber band to the crosshair, ten times a second
+            lastAimTime = frame.timestamp
+            aim = hit(frame).map { simd_make_float3(jump * $0.worldTransform.columns.3) }
+            syncTrace()
+        }
+        // A failed point's reason stays up a few seconds (it was replaced at once, so nothing said why).
         if let p = markProblem, frame.timestamp < p.until {
             onDetail?(.hold, p.text)
             return
         }
-        if let u = proposal {
-            onDetail?(.hold, "Found \(u.summary): outlined. Tap Use this, or aim at its other end and tap Mark corner.")
-            return
+        if tracing {
+            onDetail?(.hold, "Reading the shelf's depth from the 3D scan…")
+        } else if trace.isEmpty {
+            onDetail?(.hold, Self.firstMarkText)
+        } else if trace.count == 1 {
+            onDetail?(.hold, "Follow its front edge: tap Add point at each corner and at the far end.")
+        } else {
+            onDetail?(.hold, "Tap Add point at the next corner, or Finish if that's the end.")
         }
-        onDetail?(.hold, corners.isEmpty ? Self.firstMarkText : "Now aim at its other end and tap Mark corner.")
     }
-    static let firstMarkText = "Aim the crosshair at one end of the spot (a shelf's edge, or a cupboard's top corner) and tap Mark corner."
+    static let firstMarkText = "Aim the crosshair at one end of the shelf's front edge and tap Add point (for a cupboard: its top corner)."
     private var markProblem: (text: String, until: TimeInterval)?
     private func problem(_ text: String, _ frame: ARFrame) -> Bool {
         markProblem = (text, frame.timestamp + 3)
         return false
     }
 
-    /// The crosshair's point now, in room coordinates. Two marks give the spot: its front runs between
-    /// them. Marks at one height are a shelf's two ends (a session marked a top shelf's edge that way and
-    /// was refused as "too flat" each time): the spot is the space on the shelf, 35 cm above its edge.
-    /// Marks at different heights are a cupboard's opposite corners. False, with the reason shown, if
-    /// it didn't take.
-    @discardableResult
-    func markCorner() -> Bool {
-        guard placingSpot, let frame = arSession.currentFrame, let jump = meshJump else { return false }
+    private func hit(_ frame: ARFrame) -> ARRaycastResult? {
         let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
-        guard let hit = arSession.raycast(query).first else {
-            return problem("Couldn't find a surface there. Aim right at the edge and tap Mark corner again.", frame)
+        return arSession.raycast(query).first
+    }
+
+    /// The crosshair's point now, added to the trace. False, with the reason shown, if it didn't take.
+    @discardableResult
+    func addTracePoint() -> Bool {
+        guard placingSpot, !tracing, let frame = arSession.currentFrame, let jump = meshJump else { return false }
+        guard let h = hit(frame) else {
+            return problem("Couldn't find a surface there. Aim right at the edge and tap Add point again.", frame)
         }
-        let p = simd_make_float3(jump * hit.worldTransform.columns.3)
+        let p = simd_make_float3(jump * h.worldTransform.columns.3)
         let cam = simd_make_float3((jump * frame.camera.transform).columns.3)
         guard simd_distance(p, cam) > 0.2, simd_distance(p, cam) < 4 else {
-            return problem("That's too close or too far: stand a metre or two back and tap Mark corner again.", frame)
+            return problem("That's too close or too far: stand a metre or two back and tap Add point again.", frame)
+        }
+        if let last = trace.last, simd_distance(SIMD2(p.x, p.z), SIMD2(last.p.x, last.p.z)) < 0.12,
+           abs(p.y - last.p.y) < 0.25 {
+            return problem("That's where the last point is: move along the edge first.", frame)
         }
         markProblem = nil
-        corners.append(p)
-        guard corners.count == 2 else {
-            proposeShelf(at: p, jump: jump)
-            return true
-        }
-        let found = proposal  // what the mesh showed at the first mark: its depth and boards, if it's this spot
-        clearProposal()  // marking the other end instead
-        let a = corners[0], b = corners[1]
-        var span = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
-        let width = simd_length(span)
-        guard width > 0.15 else {
-            corners = [a]  // the same place twice: keep the first, try the other end again
-            return problem("Both marks are in the same place: aim at the spot's other end and tap Mark corner.", frame)
-        }
-        span /= width
-        // Its front faces the person: level, square to the line between the marks.
-        var normal = SIMD3<Float>(-span.z, 0, span.x)
-        if simd_dot(normal, SIMD3(-lastLook.x, 0, -lastLook.y)) < 0 { normal = -normal }
-        let measured = abs(a.y - b.y)
-        let shelf = measured < 0.25
-        let height: Float = shelf ? 0.35 : measured
-        // The front's middle, on the nearer mark's plane (shelf fronts stand proud of the wall behind).
-        var front = (a + b) / 2
-        if shelf { front.y = Swift.max(a.y, b.y) + height / 2 }
-        let nearer = simd_dot(a, normal) > simd_dot(b, normal) ? a : b
-        front += normal * (simd_dot(nearer - front, normal))
-        // The marks give its ends; the mesh, where it agrees (same facing, its front within 15 cm), gives
-        // the depth, the boards and the shelf's exact height (the marks are on its edge, give or take).
-        var depth: Float = 0.4, boards: [Float]? = nil
-        if let u = found, simd_dot(u.normal, normal) > 0.9, abs(simd_dot(u.front - front, normal)) < 0.15 {
-            depth = u.depth
-            front += normal * simd_dot(u.front - front, normal)
-            let bottom = front.y - height / 2, top = front.y + height / 2
-            if shelf, let board = u.boards.min(by: { abs($0 - bottom) < abs($1 - bottom) }), abs(board - bottom) < 0.15 {
-                front.y = board + height / 2
-            }
-            boards = u.boards.filter { $0 > front.y - height / 2 - 0.05 && $0 < top + 0.05 }
-        }
-        placingSpot = false
-        onSpotPlaced?(front, normal, width, height, depth, boards)
+        trace.append((p, cam))
+        syncTrace()
         return true
+    }
+
+    func undoTracePoint() {
+        guard placingSpot, !tracing, !trace.isEmpty else { return }
+        trace.removeLast()
+        markProblem = nil
+        syncTrace()
+    }
+
+    /// The trace as spots: two points far apart in height are a cupboard's opposite corners; otherwise each
+    /// straight run of the edge is a shelf, the space 35 cm above it, as deep as the mesh shows it.
+    func finishTrace() {
+        guard placingSpot, !tracing, trace.count >= 2, let jump = meshJump else { return }
+        let pts = trace
+        if pts.count == 2, abs(pts[0].p.y - pts[1].p.y) >= 0.25 {
+            guard let s = Self.segment(pts[0], pts[1], height: abs(pts[0].p.y - pts[1].p.y), shelf: false) else { return }
+            placingSpot = false
+            onSpotsPlaced?([s])
+            return
+        }
+        // Corners: where the edge turns more than 25 degrees; points along a straight run just steady it.
+        var runs: [[(p: SIMD3<Float>, cam: SIMD3<Float>)]] = [[pts[0]]]
+        for i in 1..<pts.count {
+            runs[runs.count - 1].append(pts[i])
+            guard i + 1 < pts.count else { break }
+            let a = pts[i].p - pts[i - 1].p, b = pts[i + 1].p - pts[i].p
+            let fa = simd_normalize(SIMD2(a.x, a.z) + 1e-6), fb = simd_normalize(SIMD2(b.x, b.z) + 1e-6)
+            if simd_dot(fa, fb) < cos(25 * Float.pi / 180) { runs.append([pts[i]]) }
+        }
+        let segments = runs.compactMap { r in Self.segment(r.first!, r.last!, height: 0.35, shelf: true, along: r.map(\.p)) }
+        guard !segments.isEmpty else {
+            markProblem = ("Those points are too close together: trace at least 15 cm of edge.", (arSession.currentFrame?.timestamp ?? 0) + 3)
+            return
+        }
+        tracing = true
+        syncTrace()
+        let anchors = LiDARMesh.meshAnchors(arSession)
+        let axes = wallAxes, floor = floorY, ceiling = ceilingY
+        Task { @MainActor [weak self] in
+            let placed = await Task.detached(priority: .userInitiated) { () -> [PlacedSpot] in
+                guard var mesh = LiDARMesh.harvest(anchors: anchors) else { return segments }
+                mesh.apply(jump)
+                return segments.map { Self.confirm($0, mesh: mesh, axes: axes, floorY: floor, ceilingY: ceiling) }
+            }.value
+            guard let self, self.placingSpot, self.tracing else { return }
+            self.placingSpot = false
+            self.onSpotsPlaced?(placed)
+        }
+    }
+
+    /// One straight run of the edge, from its two ends: its front faces where the camera stood.
+    nonisolated private static func segment(_ a: (p: SIMD3<Float>, cam: SIMD3<Float>), _ b: (p: SIMD3<Float>, cam: SIMD3<Float>),
+                                            height: Float, shelf: Bool, along points: [SIMD3<Float>] = []) -> PlacedSpot? {
+        var span = SIMD3<Float>(b.p.x - a.p.x, 0, b.p.z - a.p.z)
+        let width = simd_length(span)
+        guard width > 0.15 else { return nil }
+        span /= width
+        var normal = SIMD3<Float>(-span.z, 0, span.x)
+        let mid = (a.p + b.p) / 2
+        if simd_dot(normal, (a.cam + b.cam) / 2 - mid) < 0 { normal = -normal }
+        var front = mid
+        // The edge's height: the points' (a shelf's edge, give or take); its front, the nearest point's plane.
+        let all = points.isEmpty ? [a.p, b.p] : points
+        if shelf { front.y = all.map(\.y).reduce(0, +) / Float(all.count) + height / 2 }
+        front += normal * ((all.map { simd_dot($0, normal) }.max() ?? simd_dot(mid, normal)) - simd_dot(front, normal))
+        return PlacedSpot(front: front, normal: normal, width: width, height: height, depth: 0.4, boards: nil)
+    }
+
+    /// Depth, boards and the board's exact height from the LiDAR mesh, where the shelf finder agrees with the
+    /// traced run (same facing, its front within 15 cm).
+    nonisolated private static func confirm(_ s: PlacedSpot, mesh: LiDARMesh, axes: [SIMD3<Float>], floorY: Float,
+                                            ceilingY: Float?) -> PlacedSpot {
+        let edge = s.front - SIMD3(0, s.height / 2, 0)
+        guard let u = ShelfFinder.find(positions: mesh.positions, faces: mesh.faces, point: edge + SIMD3(0, 0.05, 0),
+                                       look: -s.normal, wallAxes: axes, floorY: floorY, ceilingY: ceilingY),
+              simd_dot(u.normal, s.normal) > 0.9, abs(simd_dot(u.front - s.front, s.normal)) < 0.15 else { return s }
+        var out = s
+        out.depth = u.depth
+        out.front += s.normal * simd_dot(u.front - s.front, s.normal)
+        if let board = u.boards.min(by: { abs($0 - edge.y) < abs($1 - edge.y) }), abs(board - edge.y) < 0.15 {
+            out.front.y = board + s.height / 2
+        }
+        let bottom = out.front.y - s.height / 2
+        out.boards = u.boards.filter { $0 > bottom - 0.05 && $0 < bottom + s.height + 0.05 }
+        return out
     }
     private var detailGuide: DetailGuide?
     /// The unit being detailed has its front captured (it's at the tilt step, or done).
@@ -362,8 +411,19 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             let config = ARWorldTrackingConfiguration()
             config.sceneReconstruction = .mesh
             preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
+            // A marker left where the phone is: ARKit keeps anchors where they are in the room, so where it
+            // has the marker after the switch gives the switch's move exactly. (From the phone's pose either
+            // side of the switch it was off by up to 8 degrees, and fitting the mesh to the walls as it
+            // built to make up for it jumped about in a cluttered closet: "all kinds of alignment issues".)
+            switchMarker = arSession.currentFrame.map { frame in
+                let a = ARAnchor(name: "roomscan.switch", transform: frame.camera.transform)
+                arSession.add(anchor: a)
+                return (a.identifier, sessionToRoom * a.transform)
+            }
             switchTime = ProcessInfo.processInfo.systemUptime
             meshJump = nil
+            fitsLeft = 0
+            fitChecked = false
             arSession.run(config)
         }
         let v = MeshPassView(session: arSession)
@@ -419,6 +479,18 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     /// The photo-real pass's session is paused between rounds (see finishMeshPass).
     private var meshPaused = false
+    private var switchMarker: (id: UUID, room: simd_float4x4)?
+    /// How the switch was measured ("marker" or "pose"), and how far the two measures were apart.
+    var onAligned: ((_ method: String, _ apart: Float, _ turned: Float) -> Void)?
+    /// Fits of the mesh to RoomPlan's walls still to take into the alignment (one, after a switch measured
+    /// from the pose), and whether the fit has been logged as a check of a marker's alignment.
+    private var fitsLeft = 0
+    private var fitChecked = false
+
+    nonisolated static func difference(_ a: simd_float4x4, _ b: simd_float4x4) -> (moved: Float, turned: Float) {
+        let d = a.inverse * b
+        return (simd_length(simd_make_float3(d.columns.3)), abs(atan2(d.columns.2.x, d.columns.0.x)))
+    }
 
     /// The camera off while the full-screen 3D view is up (it competed with it for the phone), and
     /// back on, with the same settings, when it closes.
@@ -482,13 +554,35 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// new view: moved 20 cm or turned 10 degrees since the last frame kept. (The first real scan
     /// kept only 21 frames with stricter limits, leaving gaps on the walls.)
     private func pollKeyframe() {
-        guard running || meshPass, !encoding, keyframes.count < Self.maxKeyframes + (meshPass ? 150 : 0),
-              let frame = captureView.captureSession.arSession.currentFrame,
+        guard running || meshPass, let frame = captureView.captureSession.arSession.currentFrame,
               case .normal = frame.camera.trackingState else { return }
         if meshPass, meshJump == nil {
             guard frame.timestamp > switchTime + 0.05, let pre = preSwitchPose else { return }
-            meshJump = LiDARMesh.yawTranslation(pre * frame.camera.transform.inverse)
+            let byPose = LiDARMesh.yawTranslation(pre * frame.camera.transform.inverse)
+            var method = "pose"
+            if let m = switchMarker, let a = frame.anchors.first(where: { $0.identifier == m.id }) {
+                let byMarker = LiDARMesh.yawTranslation(m.room * a.transform.inverse)
+                let (moved, turned) = Self.difference(byMarker, byPose)
+                // Far from the pose's estimate, the marker didn't stay put (ARKit started its map afresh).
+                if moved < 0.5, turned < 0.26 {
+                    meshJump = byMarker
+                    method = "marker"
+                }
+                onAligned?(method, moved, turned)
+            } else if frame.timestamp < switchTime + 1 {
+                return  // the marker may come with a later frame
+            } else {
+                onAligned?(method, 0, 0)
+            }
+            if method == "pose" {
+                meshJump = byPose
+                fitsLeft = 1  // the mesh fitted to the walls once, when there's enough of it, makes up for it
+            }
+            if let m = switchMarker, let a = frame.anchors.first(where: { $0.identifier == m.id }) { arSession.remove(anchor: a) }
+            switchMarker = nil
         }
+        // Measured above whatever the frame count: with frames full, the alignment was never set.
+        guard !encoding, keyframes.count < Self.maxKeyframes + (meshPass ? 150 : 0) else { return }
         let pose = meshPass ? (meshJump ?? matrix_identity_float4x4) * frame.camera.transform : frame.camera.transform
         let previous = lastPoll
         let previousTime = lastPollTime
@@ -645,21 +739,23 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         let frames = frameInfo
         let target = coverageTarget
         Task {
-            let result = await Task.detached(priority: .utility) { () -> (CoverageSnapshot, simd_float4x4)? in
+            let wantFit = fitsLeft > 0 || !fitChecked
+            let minPoints = fitsLeft > 0 ? 3000 : 20000  // a check wants a good part of the room
+            let result = await Task.detached(priority: .utility) { () -> (CoverageSnapshot, simd_float4x4?)? in
                 // Undo the switch's jump, then fit the mesh onto RoomPlan's walls and floor, as the save
                 // does: the jump, measured from the phone's pose either side of the switch, left a real
                 // session's outlines and shelf finds 15-20 cm high and turned ("alignment for detailing
                 // was off"). The fit goes back into the jump, so the outlines, marks and frames use it.
                 guard var m = LiDARMesh.harvest(anchors: anchors) else { return nil }
                 m.apply(jump)
-                var fix = matrix_identity_float4x4
-                if m.positions.count > 3000 {
-                    fix = m.fit(to: room)
-                } else {
-                    let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
-                    let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max() ?? floorY + 2.4
-                    m.apply(LiDARMesh.rotationY(0, translation: SIMD3(0, m.levelOffset(floorY: floorY, ceilingY: ceilingY), 0)))
+                var fix: simd_float4x4? = nil
+                if wantFit, m.positions.count > minPoints {
+                    var copy = m
+                    fix = copy.fit(to: room)
                 }
+                let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
+                let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max() ?? floorY + 2.4
+                m.apply(LiDARMesh.rotationY(0, translation: SIMD3(0, m.levelOffset(floorY: floorY, ceilingY: ceilingY), 0)))
                 // Every vertex and triangle: thinning the vertices to 120k (as this did) thinned them
                 // more the bigger the mesh grew, so coverage fell as the person scanned more.
                 let snapshot = Coverage.fromMesh(room: room, points: m.positions, faces: m.faces, frames: frames, camera: pose,
@@ -667,7 +763,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
                 return (snapshot, fix)
             }.value
             computingCoverage = false
-            if meshPass, let fix = result?.1, meshJump == jump { realign(fix) }
+            if meshPass, let fix = result?.1, meshJump == jump { realign(fix) }  // once, or only logged
             if meshPass, let snapshot = result?.0 {
                 coverageTarget = snapshot.target
                 overlay.snapshot = snapshot
@@ -678,13 +774,23 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     /// The live fit's correction, taken into the session-to-room jump when it's believable (a sparse or
     /// one-wall mesh can't pin the room down: past 10 degrees or 60 cm it's more likely a wrong match).
-    var onRealign: ((_ moved: Float, _ turned: Float) -> Void)?
+    var onRealign: ((_ moved: Float, _ turned: Float, _ applied: Bool) -> Void)?
+    /// Taken only once after a switch measured from the pose: fitted every 2 s it kept moving the room by
+    /// 10-35 cm and up to 8 degrees, back and forth (shelves and boxes by the walls pull the fit about).
+    /// After a marker's switch it's only logged, as a check on the marker.
     private func realign(_ fix: simd_float4x4) {
         guard let jump = meshJump else { return }
         let moved = simd_length(simd_make_float3(fix.columns.3)), turned = abs(atan2(fix.columns.2.x, fix.columns.0.x))
-        guard moved < 0.6, turned < 0.17, moved > 0.005 || turned > 0.002 else { return }
-        meshJump = fix * jump
-        if moved > 0.02 || turned > 0.01 { onRealign?(moved, turned) }
+        if fitsLeft > 0 {
+            guard moved < 0.6, turned < 0.17 else { return }
+            fitsLeft -= 1
+            fitChecked = true
+            meshJump = fix * jump
+            onRealign?(moved, turned, true)
+        } else if !fitChecked {
+            fitChecked = true
+            onRealign?(moved, turned, false)
+        }
     }
 
     /// Variance of the Laplacian on a 160-pixel-wide grayscale copy: a cheap measure of how much fine

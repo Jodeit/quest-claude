@@ -83,14 +83,33 @@ final class DetailOverlay: UIView {
     /// From the room's coordinates to the AR session's (the photo-real pass moves the session's origin).
     var roomToSession: simd_float4x4?
 
+    /// Add spot's trace: the points so far (room coordinates), and where the crosshair meets a surface now.
+    var trace: [SIMD3<Float>] = []
+    var aim: SIMD3<Float>?
+
     private let outline = CAShapeLayer()
     private let arrow = CAShapeLayer()
+    private let traced = CAShapeLayer()
+    private let dots = CAShapeLayer()
+    private let band = CAShapeLayer()
     private var link: CADisplayLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        for l in [outline, arrow] { layer.addSublayer(l) }
+        for l in [outline, arrow, traced, band, dots] { layer.addSublayer(l) }
+        traced.strokeColor = UIColor.systemYellow.cgColor
+        traced.fillColor = nil
+        traced.lineWidth = 4
+        traced.lineJoin = .round
+        traced.lineCap = .round
+        band.strokeColor = UIColor.systemYellow.withAlphaComponent(0.8).cgColor
+        band.fillColor = nil
+        band.lineWidth = 2
+        band.lineDashPattern = [6, 5]
+        dots.fillColor = UIColor.systemYellow.cgColor
+        dots.strokeColor = UIColor.black.withAlphaComponent(0.4).cgColor
+        dots.lineWidth = 1
         outline.strokeColor = UIColor.cyan.cgColor
         outline.fillColor = UIColor.cyan.withAlphaComponent(0.12).cgColor
         outline.lineWidth = 3
@@ -104,8 +123,7 @@ final class DetailOverlay: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        outline.frame = bounds
-        arrow.frame = bounds
+        for l in [outline, arrow, traced, band, dots] { l.frame = bounds }
     }
 
     func start() {
@@ -125,13 +143,12 @@ final class DetailOverlay: UIView {
     private func clear() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        outline.path = nil
-        arrow.path = nil
+        for l in [outline, arrow, traced, band, dots] { l.path = nil }
         CATransaction.commit()
     }
 
     @objc private func tick() {
-        guard let t = target, let toSession = roomToSession, let frame = session?.currentFrame else { clear(); return }
+        guard let toSession = roomToSession, let frame = session?.currentFrame else { clear(); return }
         let size = bounds.size
         guard size.width > 0, size.height > 0 else { return }
         let orientation = window?.windowScene?.interfaceOrientation ?? .portrait
@@ -141,6 +158,15 @@ final class DetailOverlay: UIView {
         func clip(_ p: SIMD3<Float>) -> SIMD4<Float> { vp * (toSession * SIMD4(p, 1)) }
         func screen(_ c: SIMD4<Float>) -> CGPoint {
             CGPoint(x: CGFloat((c.x / c.w + 1) / 2 * w), y: CGFloat((1 - c.y / c.w) / 2 * h))
+        }
+        drawTrace({ c in c.w > 0.05 ? screen(c) : nil }, clip: clip)
+        guard let t = target else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outline.path = nil
+            arrow.path = nil
+            CATransaction.commit()
+            return
         }
         let up = SIMD3<Float>(0, 1, 0)
         let hw = t.along * (t.width / 2), hh = up * (t.height / 2)
@@ -180,6 +206,32 @@ final class DetailOverlay: UIView {
             p.closeSubpath()
             arrow.path = p
         }
+        CATransaction.commit()
+    }
+}
+
+extension DetailOverlay {
+    /// The trace as a yellow line with a dot per point, and a dashed line from the last point to the
+    /// crosshair (where the next point would go). Parts behind the phone are left out.
+    fileprivate func drawTrace(_ screen: (SIMD4<Float>) -> CGPoint?, clip: (SIMD3<Float>) -> SIMD4<Float>) {
+        let pts = trace.map { screen(clip($0)) }
+        let line = CGMutablePath(), marks = CGMutablePath(), rubber = CGMutablePath()
+        var pen = false
+        for p in pts {
+            guard let p else { pen = false; continue }
+            if pen { line.addLine(to: p) } else { line.move(to: p) }
+            pen = true
+            marks.addEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14))
+        }
+        if let last = pts.last ?? nil, let a = aim, let ap = screen(clip(a)) {
+            rubber.move(to: last)
+            rubber.addLine(to: ap)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        traced.path = line
+        dots.path = marks
+        band.path = rubber
         CATransaction.commit()
     }
 }

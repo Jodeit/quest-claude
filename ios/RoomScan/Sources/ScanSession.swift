@@ -148,26 +148,26 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onDetail = { [weak self] step, text in
             Task { @MainActor in self?.detailStep(step, text) }
         }
-        controller.onSpotPlaced = { [weak self] front, normal, width, height, depth, boards in
-            Task { @MainActor in
-                self?.spotPlaced(front: front, normal: normal, width: width, height: height, depth: depth, boards: boards)
-            }
+        controller.onSpotsPlaced = { [weak self] spots in
+            Task { @MainActor in self?.spotsPlaced(spots) }
         }
-        controller.onRealign = { [weak self] moved, turned in
-            Task { @MainActor in
-                self?.recorder?.event("realigned", ["moved": (moved * 100).rounded() / 100,
-                                                    "degrees": (turned * 180 / .pi * 10).rounded() / 10])
-            }
-        }
-        controller.onSpotProposal = { [weak self] unit in
+        controller.onTrace = { [weak self] points, length in
             Task { @MainActor in
                 guard let self else { return }
-                self.spotProposal = unit != nil
-                if let unit {
-                    self.recorder?.event("shelf found", ["summary": unit.summary, "width": (unit.width * 100).rounded() / 100,
-                                                         "height": (unit.height * 100).rounded() / 100,
-                                                         "boards": unit.boards.map { ($0 * 100).rounded() / 100 }])
-                }
+                if self.tracePoints != points { self.tracePoints = points }
+                self.traceLength = length
+            }
+        }
+        controller.onRealign = { [weak self] moved, turned, applied in
+            Task { @MainActor in
+                self?.recorder?.event(applied ? "realigned" : "fit check", ["moved": (moved * 100).rounded() / 100,
+                                                                             "degrees": (turned * 180 / .pi * 10).rounded() / 10])
+            }
+        }
+        controller.onAligned = { [weak self] method, apart, turned in
+            Task { @MainActor in
+                self?.recorder?.event("aligned", ["method": method, "apart": (apart * 100).rounded() / 100,
+                                                  "degrees": (turned * 180 / .pi * 10).rounded() / 10])
             }
         }
         controller.onShutter = { [weak self] in
@@ -340,7 +340,16 @@ final class ScanSession: ObservableObject, Identifiable {
             try? await Task.sleep(nanoseconds: 1_200_000_000)  // let "done" show a moment
             guard detailing, detailCurrent?.object == unit.object else { return }
             // Came here only to add a spot: done once it is; otherwise on round the units.
-            if addOnly { finishDetailing() } else { nextDetail() }
+            // (A trace's other spots first.)
+            if addOnly {
+                if let i = detailQueue.firstIndex(where: { justAdded.contains($0.object) && !detailed.contains($0.object) }) {
+                    detail(at: i)
+                } else {
+                    finishDetailing()
+                }
+            } else {
+                nextDetail()
+            }
         }
     }
 
@@ -351,6 +360,8 @@ final class ScanSession: ObservableObject, Identifiable {
     /// An added spot being renamed (from the 3D preview's unit menu).
     @Published var nameSpot: AddedSpot?
     private var addOnly = false
+    /// The spots the last trace added, each detailed in turn.
+    private var justAdded = Set<Int>()
 
     /// The added spot behind a unit in the list, if it is one.
     func addedSpot(for unit: UnitCheck) -> AddedSpot? {
@@ -376,7 +387,6 @@ final class ScanSession: ObservableObject, Identifiable {
             recorder?.event("phase", ["phase": "detailing"])
         }
         addingSpot = true
-        spotProposal = false
         detailCurrent = nil
         controller.detailTarget = nil
         controller.wallAxes = planWalls.compactMap { w in
@@ -389,51 +399,62 @@ final class ScanSession: ObservableObject, Identifiable {
         recorder?.event("add spot", [:])
     }
 
-    /// The LiDAR mesh found shelving at the first mark: offered as the spot ("Use this").
-    @Published private(set) var spotProposal = false
+    /// Add spot's trace so far: points tapped, and how long it runs (metres).
+    @Published private(set) var tracePoints = 0
+    @Published private(set) var traceLength: Float = 0
 
-    func acceptSpotProposal() {
-        recorder?.event("tap", ["button": "Use this"])
-        controller.acceptProposal()
-    }
-
-    /// The crosshair's corner, marked (Add spot): the second one places the spot.
-    func markCorner() {
+    func addTracePoint() {
         guard addingSpot else { return }
-        let ok = controller.markCorner()
-        recorder?.event("corner", ["ok": ok])
+        let ok = controller.addTracePoint()
+        recorder?.event("trace point", ["ok": ok])
     }
 
-    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float, depth: Float,
-                            boards: [Float]?) {
-        spotProposal = false
-        guard addingSpot, case let .done(saved) = phase else { return }
+    func undoTracePoint() {
+        recorder?.event("tap", ["button": "Undo point"])
+        controller.undoTracePoint()
+    }
+
+    func finishTrace() {
+        recorder?.event("tap", ["button": "Finish trace", "points": tracePoints])
+        controller.finishTrace()
+    }
+
+    /// The traced spots saved (one per straight run of the edge), then on to the last one's tilt: the
+    /// person is in front of it, holding still. The others wait in the round.
+    private func spotsPlaced(_ placed: [RoomCaptureController.PlacedSpot]) {
+        guard addingSpot, case let .done(saved) = phase, !placed.isEmpty else { return }
         var spots = library.addedSpots(for: saved)
-        let id = (spots.map(\.id).max() ?? 0) + 1
-        // Named like the units RoomPlan found ("High shelf, far wall"), from its marked size and place:
-        // asking each time ("What is it?") had all three spots of a session renamed by hand to "Shelf".
-        let kind = UnitNames.kind(width: width, height: height, bottom: front.y - height / 2 - planFloorY)
-        let place = UnitNames.place(of: front, facing: normal, entry: planEntry)
-        var name = kind + (place.map { ", \($0)" } ?? "")
-        // Two of one name ("High shelf, left wall" four times) can't be told apart in the list.
-        let taken = Set(checklist.map(\.label))
-        if taken.contains(name) { name += " \((2...).first { !taken.contains("\(name) \($0)") }!)" }
-        let spot = AddedSpot(id: id, name: name,
-                             front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z],
-                             width: width, height: height, depth: depth, boards: boards)
-        spots.append(spot)
+        var taken = Set(checklist.map(\.label))
+        var added: [AddedSpot] = []
+        for s in placed {
+            let id = (spots.map(\.id).max() ?? 0) + 1
+            // Named like the units RoomPlan found ("High shelf, far wall"), from its size and place: asking
+            // each time ("What is it?") had all three spots of a session renamed by hand to "Shelf".
+            let kind = UnitNames.kind(width: s.width, height: s.height, bottom: s.front.y - s.height / 2 - planFloorY)
+            let place = UnitNames.place(of: s.front, facing: s.normal, entry: planEntry)
+            var name = kind + (place.map { ", \($0)" } ?? "")
+            // Two of one name ("High shelf, left wall" four times) can't be told apart in the list.
+            if taken.contains(name) { name += " \((2...).first { !taken.contains("\(name) \($0)") }!)" }
+            taken.insert(name)
+            let spot = AddedSpot(id: id, name: name, front: [s.front.x, s.front.y, s.front.z],
+                                 normal: [s.normal.x, s.normal.y, s.normal.z], width: s.width, height: s.height,
+                                 depth: s.depth, boards: s.boards)
+            spots.append(spot)
+            added.append(spot)
+            recorder?.event("spot added", ["id": id, "name": spot.name, "width": (s.width * 100).rounded() / 100,
+                                           "depth": (s.depth * 100).rounded() / 100, "confirmed": spot.confirmed,
+                                           "height": (s.height * 100).rounded() / 100,
+                                           "front": [s.front.x, s.front.y, s.front.z].map { ($0 * 100).rounded() / 100 }])
+        }
         library.saveAddedSpots(spots, for: saved)
-        recorder?.event("spot added", ["id": id, "name": spot.name, "width": (width * 100).rounded() / 100,
-                                       "depth": (depth * 100).rounded() / 100, "confirmed": spot.confirmed,
-                                       "height": (height * 100).rounded() / 100,
-                                       "front": [front.x, front.y, front.z].map { ($0 * 100).rounded() / 100 }])
         addingSpot = false
         checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
-        // Straight on to its tilt: the person is already in front of it, holding still.
-        guard let unit = checklist.first(where: { $0.object == spot.object }) else { return }
-        detailQueue.append(unit)
+        let units = added.compactMap { a in checklist.first { $0.object == a.object } }
+        guard let last = units.last else { return }
+        detailQueue.append(contentsOf: units)
+        justAdded = Set(units.map(\.object))
         controller.detailHolding = true
-        detail(at: detailQueue.count - 1)
+        detail(at: detailQueue.lastIndex { $0.object == last.object } ?? detailQueue.count - 1)
     }
 
     func renameAddedSpot(_ id: Int, to name: String) {

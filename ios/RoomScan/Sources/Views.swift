@@ -590,23 +590,24 @@ struct ScanScreen: View {
                 } label: { Label(session.addingSpot ? "Cancel" : "Skip", systemImage: session.addingSpot ? "xmark" : "forward.end") }
                     .buttonStyle(.bordered)
                 if session.addingSpot {
-                    // Two taps, top-left then bottom-right, give its real size (the default size had a
-                    // shelf's divides read off the wrong patch of wall).
-                    if session.spotProposal {
-                        // The shelving the LiDAR found at the first mark, outlined in the camera view.
-                        Button { session.acceptSpotProposal() } label: { Label("Use this", systemImage: "checkmark.circle") }
-                            .buttonStyle(.borderedProminent)
-                        Button {
-                            session.recorder?.event("tap", ["button": "Mark corner"])
-                            session.markCorner()
-                        } label: { Label("Mark end", systemImage: "scope") }
+                    // Traced along its front edge, a point at each end and corner ("more like tracing the
+                    // shelf with a polyline"): two end marks only fitted a straight shelf.
+                    if session.tracePoints > 0 {
+                        Button { session.undoTracePoint() } label: { Image(systemName: "arrow.uturn.backward") }
                             .buttonStyle(.bordered)
-                    } else {
-                        Button {
-                            session.recorder?.event("tap", ["button": "Mark corner"])
-                            session.markCorner()
-                        } label: { Label("Mark corner", systemImage: "scope") }
-                            .buttonStyle(.borderedProminent)
+                            .accessibilityLabel("Undo point")
+                    }
+                    Button {
+                        session.recorder?.event("tap", ["button": "Add point"])
+                        session.addTracePoint()
+                    } label: { Label("Add point", systemImage: "scope") }
+                        .buttonStyle(.borderedProminent)
+                    if session.tracePoints >= 2 {
+                        Button { session.finishTrace() } label: {
+                            Label("Finish", systemImage: "checkmark").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
                     }
                 } else {
                     // A unit RoomPlan missed ("Didn't catch the shelf on the right"): stand in front of it.
@@ -616,7 +617,7 @@ struct ScanScreen: View {
                     } label: { Label("Add spot", systemImage: "plus") }
                         .buttonStyle(.bordered)
                 }
-                if !session.spotProposal {  // room for Use this and Mark end
+                if !session.addingSpot {  // Finish ends a trace
                     Button {
                         session.recorder?.event("tap", ["button": "Done detailing"])
                         session.finishDetailing()
