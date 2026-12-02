@@ -163,13 +163,14 @@ struct ScanRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // The room itself, in 3D, rather than a row of icons (the owner); tap it to open it.
+            // The room itself, in 3D, rather than a row of icons (the owner); tap it to open it. Across the
+            // row: 112 points wide was too small to tell the rooms apart.
+            Button { showDollhouse = true } label: {
+                ScanThumbnail(scan: scan).frame(maxWidth: .infinity).frame(height: 170)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(scan.name) in 3D")
             HStack(alignment: .top, spacing: 12) {
-                Button { showDollhouse = true } label: {
-                    ScanThumbnail(scan: scan).frame(width: 112, height: 84)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(scan.name) in 3D")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(scan.name).font(.headline)
                     Text(scan.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)

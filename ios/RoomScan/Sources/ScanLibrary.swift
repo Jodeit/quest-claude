@@ -254,7 +254,7 @@ final class ScanLibrary: ObservableObject {
         }.value
         guard !made.isEmpty else { return }
         // The list's picture of the room is drawn again, now with the walls' photos on.
-        try? FileManager.default.removeItem(at: folder(s).appendingPathComponent("thumb.png"))
+        try? FileManager.default.removeItem(at: folder(s).appendingPathComponent(Dollhouse.thumbnailFile))
         try? FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),
                                 elevations: elevations(for: s), products: products(for: s), names: names(for: s),
                                 fronts: storageFronts(for: s), measured: measurements(for: s),
@@ -334,17 +334,22 @@ final class ScanLibrary: ObservableObject {
     }
 
     /// A new name for a saved room; its report is redrawn with it when next opened.
-    @discardableResult func rename(_ scan: SavedScan, to name: String) -> SavedScan? {
+    @MainActor @discardableResult func rename(_ scan: SavedScan, to name: String) -> SavedScan? {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { return nil }
         var s = scans.first { $0.id == scan.id } ?? scan
+        // Older scans find their feedback session by the room's name: keep the link before it changes.
+        if s.feedbackSession == nil { s.feedbackSession = s.feedbackFolder?.lastPathComponent }
         s.name = n
         try? FileManager.default.removeItem(at: planURL(s))
         update(s)
         return s
     }
 
-    func delete(_ scan: SavedScan) {
+    /// The scan and the feedback session recorded with it ("when I delete a scan it should delete the
+    /// feedback too").
+    @MainActor func delete(_ scan: SavedScan) {
+        if let feedback = scan.feedbackFolder { try? FileManager.default.removeItem(at: feedback) }
         try? FileManager.default.removeItem(at: folder(scan))
         reload()
     }
