@@ -60,11 +60,12 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     private var captureView: RoomCaptureView!
     private var overlay: CoverageOverlay!
 
-    /// Gray where the walls aren't covered yet: only in the whole-room detailed 3D, where that is the job.
-    /// The quick pass has RoomPlan's own white wall outlines (all it needs, the owner found), and
-    /// detailing a unit has the mesh's blue polygons, cleaner without a gray wash over them.
+    /// The gray wash over walls not covered yet is off everywhere: the quick pass has RoomPlan's own white
+    /// wall outlines (all it needs, the owner found), and the detail and detailed 3D passes have the
+    /// mesh's blue polygons, which show what's been captured already as they build. The map and the
+    /// hints still say where coverage is thin.
     private func updateGray() {
-        overlay?.isHidden = !(meshPass && detailGuide == nil && !placingSpot)
+        overlay?.isHidden = true
     }
     private var running = false
     private let ciContext = CIContext()
