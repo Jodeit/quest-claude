@@ -474,28 +474,56 @@ struct ScanScreen: View {
         } message: {
             Text("As the report will call it.")
         }
-        .confirmationDialog(pickedUnit?.label ?? "", isPresented: Binding(get: { pickedUnit != nil }, set: { if !$0 { pickedUnit = nil } }),
-                            titleVisibility: .visible, presenting: pickedUnit) { unit in
-            Button(session.detailed.contains(unit.object) ? "Detail again" : "Detail") {
-                session.recorder?.event("tap", ["button": "Detail", "unit": unit.target.label])
-                session.startDetailing(from: unit)
-            }
-            Button("Tape measurements") {
-                session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
-                tapeUnit = unit
-            }
-            if let spot = session.addedSpot(for: unit) {
-                Button("Rename") {
-                    session.recorder?.event("tap", ["button": "Rename spot", "unit": unit.target.label])
-                    spotName = spot.name
-                    session.nameSpot = spot
+        // A sheet, not a confirmation dialog: on the saved screen that showed as a popover near the bottom
+        // edge, and its last button (Remove spot) fell off the screen ("I didn't see an easy way to remove a spot").
+        .sheet(item: $pickedUnit) { unit in
+            let spot = session.addedSpot(for: unit)
+            VStack(spacing: 10) {
+                Text(unit.label).font(.headline).lineLimit(2).multilineTextAlignment(.center).padding(.bottom, 4)
+                Button {
+                    session.recorder?.event("tap", ["button": "Detail", "unit": unit.target.label])
+                    pickedUnit = nil
+                    session.startDetailing(from: unit)
+                } label: {
+                    Label(session.detailed.contains(unit.object) ? "Detail again" : "Detail", systemImage: "viewfinder")
+                        .frame(maxWidth: .infinity)
                 }
-                Button("Remove spot", role: .destructive) {
-                    session.recorder?.event("tap", ["button": "Remove spot", "unit": unit.target.label])
-                    session.removeAddedSpot(spot.id)
+                .buttonStyle(.borderedProminent)
+                Button {
+                    session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
+                    pickedUnit = nil
+                    // After this sheet has gone: one sheet can't come up while another is going.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { tapeUnit = unit }
+                } label: {
+                    Label("Tape measurements", systemImage: "ruler").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                if let spot {
+                    HStack(spacing: 10) {
+                        Button {
+                            session.recorder?.event("tap", ["button": "Rename spot", "unit": unit.target.label])
+                            pickedUnit = nil
+                            spotName = spot.name
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { session.nameSpot = spot }
+                        } label: {
+                            Label("Rename", systemImage: "pencil").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        Button(role: .destructive) {
+                            session.recorder?.event("tap", ["button": "Remove spot", "unit": unit.target.label])
+                            pickedUnit = nil
+                            session.removeAddedSpot(spot.id)
+                        } label: {
+                            Label("Remove spot", systemImage: "trash").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            .controlSize(.large)
+            .padding(20)
+            .presentationDetents([.height(spot == nil ? 210 : 270)])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $tapeUnit) { unit in
             if let scan = session.savedScan { MeasurementsView(scan: scan, only: unit.object) }
