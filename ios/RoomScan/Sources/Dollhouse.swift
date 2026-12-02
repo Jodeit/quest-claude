@@ -480,8 +480,69 @@ struct DollhouseView: View {
     }
 }
 
+/// The room just scanned, as a 3D model to check before leaving: walls wearing the photos taken (hatched
+/// where no photo saw them: the gaps), each wall's length along its foot, the ceiling height, units as
+/// labelled boxes. Turn it with a finger. Shown behind the saved screen instead of RoomPlan's gray render,
+/// which had nothing to check the scan against.
+struct RoomPreview: View {
+    @EnvironmentObject private var library: ScanLibrary
+    let scan: SavedScan
+    /// Rebuilt when this changes (the wall photos arriving, a detailed 3D, a spot added).
+    let version: String
+    @State private var model: Dollhouse.Model?
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let model {
+                SceneViewer(model: model) { _, _ in }
+                    .id(version)
+            } else {
+                Color(uiColor: .systemGroupedBackground)
+                ProgressView().padding(.top, 160)
+            }
+            Text("Hatched: walls no photo saw. Drag to turn, pinch to zoom.")
+                .font(.caption2)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.top, 60)
+        }
+        .task(id: version) { await load() }
+    }
+
+    private func load() async {
+        guard let room = try? JSONDecoder().decode(CapturedRoom.self, from: library.json(for: scan)) else { return }
+        let part = Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
+                                  photos: library.photos(for: scan).map { $0.0 }, names: library.names(for: scan),
+                                  floor: library.floorImage(for: scan))
+        let built = await Task.detached(priority: .userInitiated) { Dollhouse.build([part]) }.value
+        let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
+        let centres = room.walls.map { simd_make_float3($0.transform.columns.3) }
+        let middle = centres.isEmpty ? SIMD3<Float>(0, 0, 0) : centres.reduce(.zero, +) / Float(centres.count)
+        for w in room.walls {
+            // Each wall's length along its foot, a little into the room so it's not hidden in the wall.
+            let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0) * (w.dimensions.x / 2)
+            var inward = middle - c
+            inward.y = 0
+            inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
+            let a = SIMD3(c.x - x.x, floorY + 0.03, c.z - x.z) + inward, b = SIMD3(c.x + x.x, floorY + 0.03, c.z + x.z) + inward
+            built.scene.rootNode.addChildNode(Dollhouse.measureNode(a, b, text: FloorPlanPDF.fine(w.dimensions.x)))
+        }
+        if let w = room.walls.max(by: { $0.dimensions.y < $1.dimensions.y }) {
+            // The ceiling height, up one corner.
+            let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0) * (w.dimensions.x / 2)
+            var inward = middle - c
+            inward.y = 0
+            inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
+            let foot = SIMD3(c.x - x.x, floorY, c.z - x.z) + inward
+            built.scene.rootNode.addChildNode(Dollhouse.measureNode(foot, foot + SIMD3(0, w.dimensions.y, 0),
+                                                                   text: "Ceiling " + FloorPlanPDF.fine(w.dimensions.y)))
+        }
+        model = built
+    }
+}
+
 /// SceneKit's view with orbit controls, reporting the name of what's tapped.
-private struct SceneViewer: UIViewRepresentable {
+struct SceneViewer: UIViewRepresentable {
     let model: Dollhouse.Model
     var walk = false
     var preferSurface = false

@@ -166,11 +166,12 @@ struct ScanRow: View {
                  + (scan.photos.map { " · \($0) photo\($0 == 1 ? "" : "s")" } ?? "")
                  + (scan.meshTriangles != nil ? " · detailed 3D" : ""))
                 .font(.subheadline).foregroundStyle(.secondary)
-            HStack(spacing: 16) {
-                if scan.uploaded {
-                    Label(scan.serverScanID ?? "", systemImage: "checkmark.icloud")
-                        .font(.caption).foregroundStyle(.green).lineLimit(1)
-                } else if settings.client != nil {
+            // On its own line: beside the buttons the server id crowded them into one letter a line.
+            if scan.uploaded {
+                Label("Sent to the server", systemImage: "checkmark.icloud").font(.caption).foregroundStyle(.green)
+            }
+            HStack(spacing: 14) {
+                if !scan.uploaded, settings.client != nil {
                     Button {
                         Task { await upload() }
                     } label: {
@@ -254,6 +255,7 @@ struct ScanRow: View {
             }
             .buttonStyle(.borderless)
             .font(.caption)
+            .lineLimit(1)
             if let err = scan.uploadError ?? planError {
                 Text(err).font(.caption).foregroundStyle(.red)
             }
@@ -309,6 +311,12 @@ struct ScanScreen: View {
         ZStack(alignment: .bottom) {
             RoomCaptureRepresentable(controller: session.controller)
                 .ignoresSafeArea()
+            if session.phase.isDone, !session.meshPassRunning, let scan = session.savedScan {
+                // The room as captured, in 3D with its sizes, to look for gaps before leaving (in place of
+                // RoomPlan's gray render). Redrawn once the wall photos are in.
+                RoomPreview(scan: scan, version: "\(scan.id)-\(session.elevationNote == nil)-\(session.checklist.count)")
+                    .ignoresSafeArea()
+            }
             Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
                 .onChange(of: session.photoCount) { flashOnce() }
             if live, !session.detailing, let coverage = session.coverage {
