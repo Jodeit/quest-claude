@@ -614,6 +614,54 @@ struct RoomPreview: View {
     }
 }
 
+/// The room in a scans list row: a small 3D picture of it from above (the owner: "a preview of the room
+/// instead of the icons"), drawn once and kept as thumb.png in the scan's folder; redrawn when the wall
+/// photos arrive (they drop it).
+struct ScanThumbnail: View {
+    @EnvironmentObject private var library: ScanLibrary
+    let scan: SavedScan
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().padding(2)
+            } else {
+                Image(systemName: "cube.transparent").font(.title2).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: scan) { image = await Dollhouse.thumbnail(for: scan, library: library) }
+    }
+}
+
+extension Dollhouse {
+    @MainActor
+    static func thumbnail(for s: SavedScan, library: ScanLibrary) async -> UIImage? {
+        let url = library.folder(s).appendingPathComponent("thumb.png")
+        if let saved = UIImage(contentsOfFile: url.path) { return saved }
+        guard let room = try? JSONDecoder().decode(CapturedRoom.self, from: library.json(for: s)) else { return nil }
+        let part = Part(room: room, elevations: library.elevations(for: s), photos: [], names: library.names(for: s),
+                        floor: library.floorImage(for: s))
+        let model = await Task.detached(priority: .utility) { build([part]) }.value
+        // No name tags at this size; looking down into the room from above one side.
+        model.scene.rootNode.childNodes.filter { $0.name?.hasPrefix("tag:") == true }.forEach { $0.removeFromParentNode() }
+        let centres = room.walls.map { simd_make_float3($0.transform.columns.3) }
+        let reach = centres.map { simd_distance($0, model.center) }.max() ?? 2
+        let r = Swift.max(2.5, reach * 2.4)
+        model.camera.simdPosition = model.center + SIMD3(r * 0.25, r * 1.2, r * 0.7)
+        model.camera.simdLook(at: model.center)
+        model.scene.background.contents = UIColor.clear
+        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+        renderer.scene = model.scene
+        renderer.pointOfView = model.camera
+        renderer.autoenablesDefaultLighting = true
+        let image = renderer.snapshot(atTime: 0, with: CGSize(width: 336, height: 252), antialiasingMode: .multisampling4X)
+        try? image.pngData()?.write(to: url)
+        return image
+    }
+}
+
 /// SceneKit's view with orbit controls, reporting the name of what's tapped.
 struct SceneViewer: UIViewRepresentable {
     let model: Dollhouse.Model

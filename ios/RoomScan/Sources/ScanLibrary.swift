@@ -18,8 +18,26 @@ struct SavedScan: Identifiable, Codable, Hashable {
     var roomPlanMeshTriangles: Int?  // most mesh triangles the session had during the RoomPlan scan
     var serverScanID: String?
     var uploadError: String?
+    /// The feedback session recorded while scanning it (its folder's name), when one was.
+    var feedbackSession: String?
 
     var uploaded: Bool { serverScanID != nil && uploadError == nil }
+
+    /// Its feedback session's folder, if it was recorded with one and it's still on the phone. Scans saved
+    /// before the link was kept are matched by name and time: a session for a room of the same name,
+    /// started within half an hour before the scan was saved.
+    @MainActor var feedbackFolder: URL? {
+        let sessions = FeedbackRecorder.sessions()
+        if let id = feedbackSession { return sessions.first { $0.lastPathComponent == id } }
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let room = name.replacingOccurrences(of: " ", with: "-")
+        return sessions.first { dir in
+            let parts = dir.lastPathComponent.split(separator: "-", maxSplits: 2).map(String.init)
+            guard parts.count == 3, parts[2] == room, let start = f.date(from: parts[0] + "-" + parts[1]) else { return false }
+            return start <= date && date.timeIntervalSince(start) < 1800
+        }
+    }
 }
 
 final class ScanLibrary: ObservableObject {
@@ -235,6 +253,8 @@ final class ScanLibrary: ObservableObject {
             return made
         }.value
         guard !made.isEmpty else { return }
+        // The list's picture of the room is drawn again, now with the walls' photos on.
+        try? FileManager.default.removeItem(at: folder(s).appendingPathComponent("thumb.png"))
         try? FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),
                                 elevations: elevations(for: s), products: products(for: s), names: names(for: s),
                                 fronts: storageFronts(for: s), measured: measurements(for: s),

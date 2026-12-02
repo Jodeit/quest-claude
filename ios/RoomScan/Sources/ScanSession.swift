@@ -673,6 +673,7 @@ final class ScanSession: ObservableObject, Identifiable {
         }
         // The LiDAR mesh, if RoomPlan's session had one (and how much it saw either way).
         saved.roomPlanMeshTriangles = controller.meshTrianglesSeen
+        saved.feedbackSession = recorder?.sessionID  // shown with the scan in the library
         library.update(saved)
         if let mesh = controller.roomMesh { library.addMesh(mesh, to: saved) }
         saved = library.scans.first { $0.id == saved.id } ?? saved

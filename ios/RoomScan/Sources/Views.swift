@@ -30,14 +30,8 @@ struct HomeView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
-                Section {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label(settings.client == nil ? "Set up the server" : serverLabel,
-                              systemImage: settings.client == nil ? "server.rack" : "checkmark.circle")
-                    }
-                }
+                // (The server's settings are behind the gear at the top: as a row of their own here they
+                // were more prominent than an organizer's quick visit needs.)
                 if !library.homes.isEmpty {
                     Section("Homes") {
                         ForEach(library.homes, id: \.first!.id) { rooms in
@@ -60,8 +54,11 @@ struct HomeView: View {
                         if let homeError { Text(homeError).font(.caption).foregroundStyle(.red) }
                     }
                 }
-                if settings.recordFeedback || !feedback.isEmpty {
-                    FeedbackSessionsSection(sessions: $feedback)
+                // Feedback sessions go with their scans now (a "Feedback" tag, shared from the scan's menu);
+                // only those with no scan (a scan cancelled, say) are listed on their own.
+                let unlinked = feedback.filter { dir in !library.scans.contains { $0.feedbackFolder == dir } }
+                if !unlinked.isEmpty {
+                    FeedbackSessionsSection(sessions: Binding(get: { unlinked }, set: { _ in feedback = FeedbackRecorder.sessions() }))
                 }
                 Section("Scans") {
                     if library.scans.isEmpty {
@@ -76,6 +73,14 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("RoomScan")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .accessibilityLabel(settings.client == nil ? "Settings: no server set" : "Settings: \(serverLabel)")
+                    }
+                }
+            }
             .quickLookPreview($homePlan)
             .fullScreenCover(isPresented: Binding(get: { homeDollhouse != nil }, set: { if !$0 { homeDollhouse = nil } })) {
                 if let rooms = homeDollhouse { DollhouseView(scans: rooms) }
@@ -156,42 +161,56 @@ struct ScanRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(scan.name).font(.headline)
-                Spacer()
-                Text(scan.date.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Text("\(scan.walls) walls · \(scan.doors) doors · \(scan.windows) windows · \(scan.objects) objects"
-                 + (scan.photos.map { " · \($0) photo\($0 == 1 ? "" : "s")" } ?? "")
-                 + (scan.meshTriangles != nil ? " · detailed 3D" : ""))
-                .font(.subheadline).foregroundStyle(.secondary)
-            // On its own line: beside the buttons the server id crowded them into one letter a line.
-            if scan.uploaded {
-                Label("Sent to the server", systemImage: "checkmark.icloud").font(.caption).foregroundStyle(.green)
-            }
-            HStack(spacing: 14) {
-                if !scan.uploaded, settings.client != nil {
-                    Button {
-                        Task { await upload() }
-                    } label: {
-                        Label(sending ? "Sending…" : "Send", systemImage: "icloud.and.arrow.up")
-                    }
-                    .disabled(sending)
+            // The room itself, in 3D, rather than a row of icons (the owner); tap it to open it.
+            HStack(alignment: .top, spacing: 12) {
+                Button { showDollhouse = true } label: {
+                    ScanThumbnail(scan: scan).frame(width: 112, height: 84)
                 }
-                Spacer()
-                Button {
-                    do { planPreview = try library.plan(for: scan) } catch {
-                        planError = "Couldn't draw the plan: \(error.localizedDescription)"
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(scan.name) in 3D")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(scan.name).font(.headline)
+                    Text(scan.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                    Text("\(scan.walls) walls · \(scan.objects) objects" + (scan.meshTriangles != nil ? " · detailed 3D" : ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        if scan.uploaded {
+                            Label("Sent", systemImage: "checkmark.icloud").foregroundStyle(.green)
+                        }
+                        // The feedback session recorded with this scan, if there was one.
+                        if scan.feedbackFolder != nil {
+                            Label("Feedback", systemImage: "waveform").foregroundStyle(.purple)
+                        }
                     }
-                } label: { Label("Plan", systemImage: "ruler") }
-                Button {
-                    showDollhouse = true
-                } label: { Label("3D", systemImage: "cube.transparent") }
-                Button {
-                    showProducts = true
-                } label: { Label("Products", systemImage: "shippingbox") }
+                    .font(.caption2.weight(.semibold))
+                }
+                Spacer(minLength: 0)
                 Menu {
+                    if !scan.uploaded, settings.client != nil {
+                        Button {
+                            Task { await upload() }
+                        } label: { Label(sending ? "Sending…" : "Send to the server", systemImage: "icloud.and.arrow.up") }
+                        .disabled(sending)
+                    }
+                    Button {
+                        do { planPreview = try library.plan(for: scan) } catch {
+                            planError = "Couldn't draw the plan: \(error.localizedDescription)"
+                        }
+                    } label: { Label("Plan (PDF)", systemImage: "ruler") }
+                    Button {
+                        showDollhouse = true
+                    } label: { Label("3D", systemImage: "cube.transparent") }
+                    Button {
+                        showProducts = true
+                    } label: { Label("Products", systemImage: "shippingbox") }
+                    if let feedback = scan.feedbackFolder {
+                        Button {
+                            do { bundleURL = try FeedbackRecorder.zip(feedback) } catch {
+                                planError = "Couldn't zip the feedback session: \(error.localizedDescription)"
+                            }
+                        } label: { Label("Share feedback session (.zip)", systemImage: "waveform") }
+                    }
+                    Divider()
                     Button {
                         showNames = true
                     } label: { Label("Name spots…", systemImage: "tag") }
@@ -251,11 +270,13 @@ struct ScanRow: View {
                     if library.hasUSDZ(scan) {
                         ShareLink(item: library.usdzURL(scan)) { Label("3D model (USDZ)", systemImage: "cube") }
                     }
-                } label: { Label("More", systemImage: "ellipsis.circle") }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
+                        .frame(width: 36, height: 36)
+                        .accessibilityLabel("Actions for \(scan.name)")
+                }
             }
             .buttonStyle(.borderless)
-            .font(.caption)
-            .lineLimit(1)
             if let err = scan.uploadError ?? planError {
                 Text(err).font(.caption).foregroundStyle(.red)
             }
@@ -1119,7 +1140,7 @@ struct FeedbackSessionsSection: View {
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         } header: {
-            Text("Feedback sessions")
+            Text("Feedback without a scan")
         } footer: {
             Text("Share one (.zip) to show how a scan went: the screen, what the app did and what you said.")
         }
