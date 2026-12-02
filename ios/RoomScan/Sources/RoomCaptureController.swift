@@ -139,11 +139,13 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func acceptProposal() {
         guard placingSpot, let u = proposal else { return }
         placingSpot = false
-        onSpotPlaced?(u.front, u.normal, u.width, u.height, u.depth)
+        onSpotPlaced?(u.front, u.normal, u.width, u.height, u.depth, u.boards)
     }
     /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
     var detailHolding = false
-    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float, _ depth: Float) -> Void)?
+    /// boards: the shelf boards' heights the LiDAR mesh confirmed (nil: only marked, its depth a guess).
+    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float, _ depth: Float,
+                        _ boards: [Float]?) -> Void)?
     private var corners: [SIMD3<Float>] = []
     private var lastLook = SIMD2<Float>(0, -1)
 
@@ -193,6 +195,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             proposeShelf(at: p, jump: jump)
             return true
         }
+        let found = proposal  // what the mesh showed at the first mark: its depth and boards, if it's this spot
         clearProposal()  // marking the other end instead
         let a = corners[0], b = corners[1]
         var span = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
@@ -213,8 +216,20 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         if shelf { front.y = Swift.max(a.y, b.y) + height / 2 }
         let nearer = simd_dot(a, normal) > simd_dot(b, normal) ? a : b
         front += normal * (simd_dot(nearer - front, normal))
+        // The marks give its ends; the mesh, where it agrees (same facing, its front within 15 cm), gives
+        // the depth, the boards and the shelf's exact height (the marks are on its edge, give or take).
+        var depth: Float = 0.4, boards: [Float]? = nil
+        if let u = found, simd_dot(u.normal, normal) > 0.9, abs(simd_dot(u.front - front, normal)) < 0.15 {
+            depth = u.depth
+            front += normal * simd_dot(u.front - front, normal)
+            let bottom = front.y - height / 2, top = front.y + height / 2
+            if shelf, let board = u.boards.min(by: { abs($0 - bottom) < abs($1 - bottom) }), abs(board - bottom) < 0.15 {
+                front.y = board + height / 2
+            }
+            boards = u.boards.filter { $0 > front.y - height / 2 - 0.05 && $0 < top + 0.05 }
+        }
         placingSpot = false
-        onSpotPlaced?(front, normal, width, height, 0.4)
+        onSpotPlaced?(front, normal, width, height, depth, boards)
         return true
     }
     private var detailGuide: DetailGuide?
@@ -278,6 +293,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     func start() {
         guard !running else { return }
+        meshPaused = false  // RoomPlan runs its own configuration
         captureView.captureSession.run(configuration: RoomCaptureSession.Configuration())
         running = true
         overlay.start()
@@ -335,12 +351,21 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// the device can't reconstruct a mesh.
     func startMeshPass() -> Bool {
         guard !running, !meshPass, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else { return false }
-        let config = ARWorldTrackingConfiguration()
-        config.sceneReconstruction = .mesh
-        preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
-        switchTime = ProcessInfo.processInfo.systemUptime
-        meshJump = nil
-        arSession.run(config)
+        if meshPaused, let config = arSession.configuration {
+            // The last round's session, paused: the same configuration again keeps its origin and the
+            // mesh built so far (turning meshing off between rounds threw the mesh away, so each round
+            // started bare: "didn't seem to show the mesh", and every switch re-measured the room's place).
+            meshPaused = false
+            meshJump = sessionToRoom
+            arSession.run(config)
+        } else {
+            let config = ARWorldTrackingConfiguration()
+            config.sceneReconstruction = .mesh
+            preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
+            switchTime = ProcessInfo.processInfo.systemUptime
+            meshJump = nil
+            arSession.run(config)
+        }
         let v = MeshPassView(session: arSession)
         v.frame = view.bounds
         v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -384,40 +409,26 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         stops.endStop()
         onStop?(nil)
         pruneMeshFrames()
-        stopMeshing()
+        // Paused, not left meshing: running, it kept the GPU busy behind the saved screen and the 3D view
+        // ("the 3d view is still super choppy"). The next round resumes it as it was, mesh and all; a next
+        // room's scan starts RoomPlan on it, which picks up from the same place.
+        arSession.pause()
+        meshPaused = true
         return mesh
     }
 
-    /// The camera keeps tracking after the photo-real pass (for the next room, or a detail round), but
-    /// ARKit's meshing is turned off: left running, it kept the GPU busy behind the saved screen and
-    /// the 3D view ("the 3d view is still super choppy"). Should the switch move ARKit's coordinates,
-    /// the room's alignment follows: the pose just before and just after it are the same place.
-    private func stopMeshing() {
-        let pre = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
-        let since = ProcessInfo.processInfo.systemUptime
-        arSession.run(ARWorldTrackingConfiguration())
-        guard let pre else { return }
-        Task { @MainActor [weak self] in
-            for _ in 0..<20 {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                guard let self, !self.meshPass, !self.running else { return }
-                if let frame = self.arSession.currentFrame, frame.timestamp > since + 0.05 {
-                    self.sessionToRoom = LiDARMesh.yawTranslation(pre * frame.camera.transform.inverse)
-                    return
-                }
-            }
-        }
-    }
+    /// The photo-real pass's session is paused between rounds (see finishMeshPass).
+    private var meshPaused = false
 
     /// The camera off while the full-screen 3D view is up (it competed with it for the phone), and
     /// back on, with the same settings, when it closes.
     func pauseCamera() {
-        guard !running, !meshPass else { return }
+        guard !running, !meshPass, !meshPaused else { return }
         arSession.pause()
     }
 
     func resumeCamera() {
-        guard !running, !meshPass, let config = arSession.configuration else { return }
+        guard !running, !meshPass, !meshPaused, let config = arSession.configuration else { return }
         arSession.run(config)
     }
 
@@ -634,28 +645,46 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         let frames = frameInfo
         let target = coverageTarget
         Task {
-            let snapshot = await Task.detached(priority: .utility) { () -> CoverageSnapshot? in
-                // Undo the switch's jump, then level the floor onto RoomPlan's: the jump can leave
-                // the mesh tens of centimetres high, which would misplace it against the walls.
+            let result = await Task.detached(priority: .utility) { () -> (CoverageSnapshot, simd_float4x4)? in
+                // Undo the switch's jump, then fit the mesh onto RoomPlan's walls and floor, as the save
+                // does: the jump, measured from the phone's pose either side of the switch, left a real
+                // session's outlines and shelf finds 15-20 cm high and turned ("alignment for detailing
+                // was off"). The fit goes back into the jump, so the outlines, marks and frames use it.
                 guard var m = LiDARMesh.harvest(anchors: anchors) else { return nil }
                 m.apply(jump)
-                let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
-                let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max() ?? floorY + 2.4
-                let dy = m.levelOffset(floorY: floorY, ceilingY: ceilingY)
+                var fix = matrix_identity_float4x4
+                if m.positions.count > 3000 {
+                    fix = m.fit(to: room)
+                } else {
+                    let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
+                    let ceilingY = room.walls.map { $0.transform.columns.3.y + $0.dimensions.y / 2 }.max() ?? floorY + 2.4
+                    m.apply(LiDARMesh.rotationY(0, translation: SIMD3(0, m.levelOffset(floorY: floorY, ceilingY: ceilingY), 0)))
+                }
                 // Every vertex and triangle: thinning the vertices to 120k (as this did) thinned them
                 // more the bigger the mesh grew, so coverage fell as the person scanned more.
-                let lift = SIMD3<Float>(0, dy, 0)
-                let points = m.positions.map { $0 + lift }
-                return Coverage.fromMesh(room: room, points: points, faces: m.faces, frames: frames, camera: pose,
-                                         target: target)
+                let snapshot = Coverage.fromMesh(room: room, points: m.positions, faces: m.faces, frames: frames, camera: pose,
+                                                 target: target)
+                return (snapshot, fix)
             }.value
             computingCoverage = false
-            if meshPass, let snapshot {
+            if meshPass, let fix = result?.1, meshJump == jump { realign(fix) }
+            if meshPass, let snapshot = result?.0 {
                 coverageTarget = snapshot.target
                 overlay.snapshot = snapshot
                 onCoverage?(snapshot)
             }
         }
+    }
+
+    /// The live fit's correction, taken into the session-to-room jump when it's believable (a sparse or
+    /// one-wall mesh can't pin the room down: past 10 degrees or 60 cm it's more likely a wrong match).
+    var onRealign: ((_ moved: Float, _ turned: Float) -> Void)?
+    private func realign(_ fix: simd_float4x4) {
+        guard let jump = meshJump else { return }
+        let moved = simd_length(simd_make_float3(fix.columns.3)), turned = abs(atan2(fix.columns.2.x, fix.columns.0.x))
+        guard moved < 0.6, turned < 0.17, moved > 0.005 || turned > 0.002 else { return }
+        meshJump = fix * jump
+        if moved > 0.02 || turned > 0.01 { onRealign?(moved, turned) }
     }
 
     /// Variance of the Laplacian on a 160-pixel-wide grayscale copy: a cheap measure of how much fine

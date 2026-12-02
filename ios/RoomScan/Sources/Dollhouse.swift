@@ -29,6 +29,8 @@ enum Dollhouse {
         /// The LiDAR mesh and the frames to paint it with: the photo-real model, when there is one.
         var mesh: LiDARMesh? = nil
         var frames: [(Keyframe, URL)] = []
+        /// Spots added by hand (Add spot), drawn like the units RoomPlan found.
+        var added: [AddedSpot] = []
     }
 
     /// One room, or every room of a home (they share coordinates, so they fit together). Tappable
@@ -183,6 +185,39 @@ enum Dollhouse {
             if let tag = label(FloorPlanPDF.shown(key, names)) {
                 tag.simdPosition = simd_make_float3(o.transform.columns.3) + SIMD3(0, o.dimensions.y / 2 + 0.12, 0)
                 tag.name = "tag:\(r):\(i)"
+                root.addChildNode(tag)
+            }
+        }
+
+        // Spots added by hand, drawn as RoomPlan draws its units: a box standing against its wall with its
+        // name over it, as deep as the LiDAR measured it. One the mesh confirmed shows its shelf boards
+        // ("the spots we have firm conviction on should feel more like a RoomPlan captured object").
+        for a in part.added {
+            let box = SCNBox(width: CGFloat(a.width), height: CGFloat(a.height), length: CGFloat(a.depth), chamferRadius: 0.01)
+            let m = SCNMaterial()
+            m.diffuse.contents = UIColor(white: 1, alpha: part.mesh == nil ? 0.4 : 0.06)
+            m.transparencyMode = .dualLayer
+            m.lightingModel = .lambert
+            box.materials = [m]
+            let node = SCNNode(geometry: box)
+            node.name = "added:\(r):\(a.object)"
+            // Its axes: across its front, up, out of its front.
+            node.simdTransform = simd_float4x4(SIMD4(a.along, 0), SIMD4(0, 1, 0, 0), SIMD4(a.normalVector, 0), SIMD4(a.center, 1))
+            root.addChildNode(node)
+            for b in a.boards ?? [] where abs(b - a.center.y) < a.height / 2 + 0.05 {
+                let board = SCNBox(width: CGFloat(a.width), height: 0.02, length: CGFloat(a.depth), chamferRadius: 0.003)
+                let bm = SCNMaterial()
+                bm.diffuse.contents = UIColor(white: 0.97, alpha: part.mesh == nil ? 0.95 : 0.25)
+                bm.lightingModel = .lambert
+                board.materials = [bm]
+                let bn = SCNNode(geometry: board)
+                bn.simdPosition = SIMD3(0, b - 0.01 - a.center.y, 0)
+                bn.name = "board"
+                node.addChildNode(bn)
+            }
+            if let tag = label(a.name) {
+                tag.simdPosition = a.center + SIMD3(0, a.height / 2 + 0.12, 0)
+                tag.name = "tag:added:\(r):\(a.object)"
                 root.addChildNode(tag)
             }
         }
@@ -416,7 +451,8 @@ struct DollhouseView: View {
                 parts.append(Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
                                             photos: library.photos(for: scan).map { $0.0 },
                                             names: library.names(for: scan), floor: library.floorImage(for: scan),
-                                            mesh: library.mesh(for: scan), frames: library.keyframes(for: scan)))
+                                            mesh: library.mesh(for: scan), frames: library.keyframes(for: scan),
+                                            added: library.addedSpots(for: scan)))
             }
             let ready = parts
             // Painting a LiDAR mesh takes a few seconds; off the main thread.
@@ -494,6 +530,13 @@ struct DollhouseView: View {
                 shelves = "\nShelf openings \(FloorPlanPDF.openingsText(f, thickness: t)) (estimates: check with a tape)"
             }
             info = (scans.count > 1 ? "\(scan.name) · " : "") + "\(place)\(shelves)\n\(what)"
+        } else if parts[0] == "added", let a = library.addedSpots(for: scan).first(where: { $0.object == i }) {
+            let here = library.products(for: scan).filter { $0.location == a.key }
+            let what = here.isEmpty ? "No products here yet."
+                : here.map { "\($0.qty) × \($0.product)" }.joined(separator: "\n")
+            let size = "\(FloorPlanPDF.fine(a.width)) wide, \(FloorPlanPDF.fine(a.depth)) deep"
+                + (a.confirmed ? " (measured by the LiDAR)" : " (depth a guess: tape it)")
+            info = (scans.count > 1 ? "\(scan.name) · " : "") + "\(a.name)\n\(size)\n\(what)"
         }
     }
 }
@@ -553,7 +596,8 @@ struct RoomPreview: View {
         } else if name.hasPrefix("object:"), let i = Int(name.split(separator: ":").last ?? ""),
                   let unit = units.first(where: { $0.object == i }) {
             onUnit(unit)
-        } else if name.hasPrefix("added:"), let i = Int(name.dropFirst(6)), let unit = units.first(where: { $0.object == i }) {
+        } else if name.hasPrefix("added:"), let i = Int(name.split(separator: ":").last ?? ""),
+                  let unit = units.first(where: { $0.object == i }) {
             onUnit(unit)
         }
     }
@@ -568,6 +612,9 @@ struct RoomPreview: View {
                 guard let existing = root.childNode(withName: "object:0:\(u.object)", recursively: false) else { continue }
                 node = existing
                 root.childNode(withName: "tag:0:\(u.object)", recursively: false)?.removeFromParentNode()
+            } else if let existing = root.childNode(withName: "added:0:\(u.object)", recursively: false) {
+                node = existing  // drawn with the room, like RoomPlan's units
+                root.childNode(withName: "tag:added:0:\(u.object)", recursively: false)?.removeFromParentNode()
             } else {
                 let box = SCNBox(width: CGFloat(u.width), height: CGFloat(u.height), length: 0.4, chamferRadius: 0.01)
                 node = SCNNode(geometry: box)
@@ -596,7 +643,7 @@ struct RoomPreview: View {
         guard let room = try? JSONDecoder().decode(CapturedRoom.self, from: library.json(for: scan)) else { return }
         let part = Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
                                   photos: library.photos(for: scan).map { $0.0 }, names: library.names(for: scan),
-                                  floor: library.floorImage(for: scan))
+                                  floor: library.floorImage(for: scan), added: library.addedSpots(for: scan))
         let built = await Task.detached(priority: .userInitiated) { Dollhouse.build([part]) }.value
         hidden = []
         markUnits(built.scene.rootNode)

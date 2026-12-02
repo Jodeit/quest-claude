@@ -27,6 +27,10 @@ struct AddedSpot: Codable, Identifiable, Hashable {
     var width: Float = 0.9
     var height: Float = 1.0
     var depth: Float = 0.4
+    /// Its shelf boards' heights, where the LiDAR mesh confirmed them (the shelf finder): then its depth is
+    /// measured too, and it's drawn like a unit RoomPlan found. Nil: only marked.
+    var boards: [Float]?
+    var confirmed: Bool { boards.map { !$0.isEmpty } ?? false }
 
     /// Its stand-in for an index into the room's objects, past any RoomPlan will have.
     static let objectBase = 1000
@@ -50,15 +54,18 @@ enum UnitNames {
         return "Shelving"
     }
 
-    /// Which wall, seen from the way in: "far wall", "left wall", "right wall", "near wall".
-    static func place(of p: SIMD3<Float>, entry: simd_float4x4?) -> String? {
+    /// Which wall, seen from the way in: "far wall", "left wall", "right wall", "near wall". Told by the
+    /// way the unit faces (its back is to its wall): told by the direction to it from the way in, a walk-in
+    /// closet's three walls of shelves all came out "left wall".
+    static func place(of p: SIMD3<Float>, facing normal: SIMD3<Float>, entry: simd_float4x4?) -> String? {
         guard let entry else { return nil }
         let e = SIMD2(entry.columns.3.x, entry.columns.3.z)
         var f = SIMD2(-entry.columns.2.x, -entry.columns.2.z)
         guard simd_length(f) > 1e-3 else { return nil }
         f = simd_normalize(f)
-        var v = SIMD2(p.x, p.z) - e
-        guard simd_length(v) > 0.3 else { return "by the way in" }
+        guard simd_length(SIMD2(p.x, p.z) - e) > 0.3 else { return "by the way in" }
+        var v = SIMD2(-normal.x, -normal.z)
+        guard simd_length(v) > 1e-3 else { return nil }
         v = simd_normalize(v)
         let ahead = simd_dot(v, f), cross = f.x * v.y - f.y * v.x
         if ahead > 0.7 { return "far wall" }

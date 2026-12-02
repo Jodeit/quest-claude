@@ -148,8 +148,16 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onDetail = { [weak self] step, text in
             Task { @MainActor in self?.detailStep(step, text) }
         }
-        controller.onSpotPlaced = { [weak self] front, normal, width, height, depth in
-            Task { @MainActor in self?.spotPlaced(front: front, normal: normal, width: width, height: height, depth: depth) }
+        controller.onSpotPlaced = { [weak self] front, normal, width, height, depth, boards in
+            Task { @MainActor in
+                self?.spotPlaced(front: front, normal: normal, width: width, height: height, depth: depth, boards: boards)
+            }
+        }
+        controller.onRealign = { [weak self] moved, turned in
+            Task { @MainActor in
+                self?.recorder?.event("realigned", ["moved": (moved * 100).rounded() / 100,
+                                                    "degrees": (turned * 180 / .pi * 10).rounded() / 10])
+            }
         }
         controller.onSpotProposal = { [weak self] unit in
             Task { @MainActor in
@@ -368,6 +376,7 @@ final class ScanSession: ObservableObject, Identifiable {
             recorder?.event("phase", ["phase": "detailing"])
         }
         addingSpot = true
+        spotProposal = false
         detailCurrent = nil
         controller.detailTarget = nil
         controller.wallAxes = planWalls.compactMap { w in
@@ -395,20 +404,27 @@ final class ScanSession: ObservableObject, Identifiable {
         recorder?.event("corner", ["ok": ok])
     }
 
-    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float, depth: Float) {
+    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float, depth: Float,
+                            boards: [Float]?) {
+        spotProposal = false
         guard addingSpot, case let .done(saved) = phase else { return }
         var spots = library.addedSpots(for: saved)
         let id = (spots.map(\.id).max() ?? 0) + 1
         // Named like the units RoomPlan found ("High shelf, far wall"), from its marked size and place:
         // asking each time ("What is it?") had all three spots of a session renamed by hand to "Shelf".
         let kind = UnitNames.kind(width: width, height: height, bottom: front.y - height / 2 - planFloorY)
-        let place = UnitNames.place(of: front, entry: planEntry)
-        let spot = AddedSpot(id: id, name: kind + (place.map { ", \($0)" } ?? ""),
+        let place = UnitNames.place(of: front, facing: normal, entry: planEntry)
+        var name = kind + (place.map { ", \($0)" } ?? "")
+        // Two of one name ("High shelf, left wall" four times) can't be told apart in the list.
+        let taken = Set(checklist.map(\.label))
+        if taken.contains(name) { name += " \((2...).first { !taken.contains("\(name) \($0)") }!)" }
+        let spot = AddedSpot(id: id, name: name,
                              front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z],
-                             width: width, height: height, depth: depth)
+                             width: width, height: height, depth: depth, boards: boards)
         spots.append(spot)
         library.saveAddedSpots(spots, for: saved)
         recorder?.event("spot added", ["id": id, "name": spot.name, "width": (width * 100).rounded() / 100,
+                                       "depth": (depth * 100).rounded() / 100, "confirmed": spot.confirmed,
                                        "height": (height * 100).rounded() / 100,
                                        "front": [front.x, front.y, front.z].map { ($0 * 100).rounded() / 100 }])
         addingSpot = false
@@ -553,7 +569,7 @@ final class ScanSession: ObservableObject, Identifiable {
             let along = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normal))
             let w = o.dimensions.x, h = o.dimensions.y
             let kind = UnitNames.kind(width: w, height: h, bottom: center.y - h / 2 - floorY)
-            let place = UnitNames.place(of: center, entry: entry)
+            let place = UnitNames.place(of: center, facing: normal, entry: entry)
             let named = names[key].map { !$0.isEmpty } ?? false
             let label = named ? FloorPlanPDF.shown(key, names) : kind + (place.map { ", \($0)" } ?? "")
             let spoken = named ? FloorPlanPDF.shown(key, names)

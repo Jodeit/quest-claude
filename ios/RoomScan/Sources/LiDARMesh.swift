@@ -784,17 +784,28 @@ final class MeshPassView: UIView, ARSCNViewDelegate {
         let data = Data(bytesNoCopy: f.buffer.contents(), count: f.buffer.length, deallocator: .none)
         let fe = SCNGeometryElement(data: data, primitiveType: .triangles, primitiveCount: f.count,
                                     bytesPerIndex: f.bytesPerIndex)
-        let geometry = SCNGeometry(sources: [vs], elements: [fe])
-        geometry.materials = [wireframe]
+        // Drawn twice: a tint over what's been reached, then its lines. Lines alone (thin and pale over
+        // the camera) didn't show progress: "didn't seem to show the mesh when scanning".
+        let geometry = SCNGeometry(sources: [vs], elements: [fe, fe])
+        geometry.materials = [tint, wireframe]
         return geometry
     }
+
+    private static let tint: SCNMaterial = {
+        let m = SCNMaterial()
+        m.diffuse.contents = UIColor(red: 0.2, green: 0.85, blue: 1, alpha: 0.22)
+        m.lightingModel = .constant
+        m.isDoubleSided = true
+        m.writesToDepthBuffer = false
+        return m
+    }()
 
     /// One material for every piece (ARKit updates pieces many times a second; a new material each
     /// time was garbage for SceneKit to collect and a new shader state to bind).
     private static let wireframe: SCNMaterial = {
         let m = SCNMaterial()
         m.fillMode = .lines
-        m.diffuse.contents = UIColor(red: 0.3, green: 0.9, blue: 1, alpha: 0.7)
+        m.diffuse.contents = UIColor(red: 0.3, green: 0.9, blue: 1, alpha: 0.85)
         m.lightingModel = .constant
         return m
     }()

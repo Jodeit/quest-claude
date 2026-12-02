@@ -26,7 +26,8 @@ final class RenderScan: XCTestCase {
                                   names: library.names(for: scan), floor: library.floorImage(for: scan),
                                   mesh: library.mesh(for: scan),
                                   // FRAMES=F or M: only the quick pass's frames, or only the 3D pass's.
-                                  frames: library.keyframes(for: scan).filter { env["FRAMES"].map($0.1.lastPathComponent.hasPrefix) ?? true })
+                                  frames: library.keyframes(for: scan).filter { env["FRAMES"].map($0.1.lastPathComponent.hasPrefix) ?? true },
+                                  added: library.addedSpots(for: scan))
         LiDARMesh.fillUnpainted = env["NOFILL"] != "1"
         let started = Date()
         let model = Dollhouse.build([part])

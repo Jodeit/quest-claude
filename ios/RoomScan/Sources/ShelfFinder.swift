@@ -47,7 +47,15 @@ enum ShelfFinder {
             guard l > 1e-8 else { continue }
             tris.append(Tri(c: ctr, n: cr / l, area: l / 2, v: [a, b, c]))
         }
-        let ceiling = ceilingY ?? .infinity
+        var ceiling = ceilingY ?? .infinity
+        // The ceiling as the mesh has it: RoomPlan's wall tops can stand above it, and a closet's ceiling
+        // came out as a fourth "board". The highest broad downward-facing layer near the walls' top.
+        var down: [Int: Float] = [:]
+        for t in tris where t.n.y < -0.92 { down[Int((t.c.y / 0.04).rounded(.down)), default: 0] += t.area }
+        if let top = down.filter({ $0.value > 0.3 }).keys.max() {
+            let y = Float(top) * 0.04
+            if ceilingY.map({ y > $0 - 0.4 }) ?? (y > p.y + 0.3) { ceiling = Swift.min(ceiling, y) }
+        }
         let level = tris.filter { abs($0.n.y) > 0.92 && $0.c.y > floorY + 0.06 && $0.c.y < ceiling - 0.08 }
         guard !level.isEmpty else { return nil }
 
@@ -100,9 +108,9 @@ enum ShelfFinder {
         var boards = layers.filter { Float($0.value.count) / Float(span) >= 0.6 }.map(\.key).sorted()
         boards.append(y0)
         boards.sort()
-        // A board's top and underside are one board.
+        // A board's top and underside are one board (the mesh had a closet shelf's 8 cm apart).
         var merged: [Float] = []
-        for b in boards { if let last = merged.last, b - last < 0.06 { continue } else { merged.append(b) } }
+        for b in boards { if let last = merged.last, b - last < 0.1 { continue } else { merged.append(b) } }
 
         let lowest = merged.first ?? y0, highest = merged.last ?? y0
         let bottom = lowest < floorY + 0.35 ? floorY : lowest
