@@ -859,11 +859,10 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             onRealign?(moved, turned, true)
         } else if !fitChecked {
             fitChecked = true
-            // A check over most of the room that's far out says the room's coordinates and the session's
-            // differ after all: taken once (a cluttered room's fit wanders 10-20 cm, not more).
-            let apply = moved > 0.25 || turned > 0.09
-            if apply, moved < 0.8, turned < 0.26 { meshJump = fix * jump }
-            onRealign?(moved, turned, apply)
+            // Only logged. Taken once when 31 cm out, it moved a shared session's room off its shelves: the
+            // outlines sat right on the high shelf before it and well above everything after (a closet's
+            // shelves and boxes pull the fit about). The shared session and the world map are exact.
+            onRealign?(moved, turned, false)
         }
     }
 
