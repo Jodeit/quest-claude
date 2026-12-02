@@ -313,8 +313,14 @@ struct ScanScreen: View {
             if session.phase.isDone, !session.meshPassRunning, let scan = session.savedScan {
                 // The room as captured, in 3D with its sizes, to look for gaps before leaving (in place of
                 // RoomPlan's gray render). Redrawn once the wall photos are in.
-                RoomPreview(scan: scan, version: "\(scan.id)-\(session.elevationNote == nil)-\(session.checklist.count)")
-                    .ignoresSafeArea()
+                // In the space above the panel: full screen, most of it sat behind the panel.
+                GeometryReader { geo in
+                    RoomPreview(scan: scan, version: "\(scan.id)-\(session.elevationNote == nil)-\(session.checklist.count)")
+                        .frame(height: geo.size.height * 0.55)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                }
+                .background(Color(uiColor: .systemGroupedBackground))
+                .ignoresSafeArea()
             }
             Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
                 .onChange(of: session.photoCount) { flashOnce() }
@@ -348,8 +354,13 @@ struct ScanScreen: View {
             .padding()
         }
         .animation(.easeInOut(duration: 0.25), value: session.coverage == nil)
-        .overlay(alignment: .trailing) {
-            if let rec = session.recorder { FeedbackControls(recorder: rec).padding(.trailing, 12).padding(.bottom, 120) }
+        // While scanning, beside the view; on the saved screen, up top, clear of the panel (it sat over the
+        // spots list's Detail and Tape buttons).
+        .overlay(alignment: live ? .trailing : .topTrailing) {
+            if let rec = session.recorder {
+                FeedbackControls(recorder: rec).padding(.trailing, 12)
+                    .padding(.bottom, live ? 120 : 0).padding(.top, live ? 0 : 90)
+            }
         }
         .onAppear { session.recorder?.startScreens() }
         .onDisappear { session.recorder?.finish() }
@@ -855,7 +866,6 @@ struct BeforeYouLeave: View {
     var onTape: (ScanSession.UnitCheck) -> Void = { _ in }
 
     var body: some View {
-        let unsure = session.checklist.filter { $0.unconfirmedShelves > 0 }
         VStack(alignment: .leading, spacing: 6) {
             Text("Spots to detail").font(.subheadline.weight(.semibold))
             if session.checklist.isEmpty {
@@ -899,13 +909,8 @@ struct BeforeYouLeave: View {
                 session.startAddingSpot()
             } label: { Label("Add a spot it missed", systemImage: "plus.circle") }
                 .font(.caption.weight(.semibold))
-            if !unsure.isEmpty {
-                let names = unsure.map { $0.label.components(separatedBy: " (").first ?? $0.label }
-                Label("Confirm shelf heights with a tape: " + names.joined(separator: ", ")
-                      + " (LiDAR did not confirm \(unsure.map { $0.unconfirmedShelves }.reduce(0, +)) shelf edges).",
-                      systemImage: "ruler")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            // (The shelf heights the LiDAR didn't confirm are drawn dashed in the report; a note here
+            // about them crowded the list.)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

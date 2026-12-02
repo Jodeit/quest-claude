@@ -234,7 +234,7 @@ enum Dollhouse {
     }
 
     /// A measured distance: a line between two points, a dot at each end and its length on a tag.
-    static func measureNode(_ a: SIMD3<Float>, _ b: SIMD3<Float>, text: String) -> SCNNode {
+    static func measureNode(_ a: SIMD3<Float>, _ b: SIMD3<Float>, text: String, tag: CGFloat = 0.11) -> SCNNode {
         let group = SCNNode()
         group.name = "measure"
         let red = UIColor(red: 0.85, green: 0.1, blue: 0.35, alpha: 1)
@@ -258,16 +258,16 @@ enum Dollhouse {
             bar.simdLook(at: b, up: up, localFront: SIMD3(0, 1, 0))
             group.addChildNode(bar)
         }
-        if !text.isEmpty, let tag = label(text) {
-            tag.simdPosition = (a + b) / 2 + SIMD3(0, 0.08, 0)
-            tag.renderingOrder = 11
-            group.addChildNode(tag)
+        if !text.isEmpty, let node = label(text, height: tag) {
+            node.simdPosition = (a + b) / 2 + SIMD3(0, Float(tag) * 0.75, 0)
+            node.renderingOrder = 11
+            group.addChildNode(node)
         }
         return group
     }
 
     /// A name tag that always faces the viewer.
-    private static func label(_ text: String) -> SCNNode? {
+    private static func label(_ text: String, height: CGFloat = 0.11) -> SCNNode? {
         let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 36, weight: .semibold),
                                                     .foregroundColor: UIColor.black]
         let size = (text as NSString).size(withAttributes: attrs)
@@ -278,7 +278,6 @@ enum Dollhouse {
             UIBezierPath(roundedRect: CGRect(origin: .zero, size: box), cornerRadius: box.height / 2).fill()
             (text as NSString).draw(at: CGPoint(x: pad, y: pad / 2), withAttributes: attrs)
         }
-        let height: CGFloat = 0.11
         let plane = SCNPlane(width: height * box.width / box.height, height: height)
         let m = SCNMaterial()
         m.diffuse.contents = image
@@ -504,7 +503,7 @@ struct RoomPreview: View {
                 .font(.caption2)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
-                .padding(.top, 60)
+                .padding(.top, 56)
         }
         .task(id: version) { await load() }
     }
@@ -525,8 +524,14 @@ struct RoomPreview: View {
             inward.y = 0
             inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
             let a = SIMD3(c.x - x.x, floorY + 0.03, c.z - x.z) + inward, b = SIMD3(c.x + x.x, floorY + 0.03, c.z + x.z) + inward
-            built.scene.rootNode.addChildNode(Dollhouse.measureNode(a, b, text: FloorPlanPDF.fine(w.dimensions.x)))
+            built.scene.rootNode.addChildNode(Dollhouse.measureNode(a, b, text: FloorPlanPDF.fine(w.dimensions.x), tag: 0.24))
         }
+        // From higher up and further back than the dollhouse's corner view: the whole room in the space
+        // above the panel, looking down into it (from the corner, close up, it showed one wall's top).
+        let reach = centres.map { simd_distance($0, middle) }.max() ?? 2
+        let r = Swift.max(2.5, reach * 2.6)
+        built.camera.simdPosition = built.center + SIMD3(r * 0.25, r * 1.15, r * 0.75)
+        built.camera.simdLook(at: built.center)
         if let w = room.walls.max(by: { $0.dimensions.y < $1.dimensions.y }) {
             // The ceiling height, up one corner.
             let c = simd_make_float3(w.transform.columns.3), x = simd_make_float3(w.transform.columns.0) * (w.dimensions.x / 2)
@@ -535,7 +540,7 @@ struct RoomPreview: View {
             inward = simd_length(inward) > 1e-3 ? simd_normalize(inward) * 0.12 : .zero
             let foot = SIMD3(c.x - x.x, floorY, c.z - x.z) + inward
             built.scene.rootNode.addChildNode(Dollhouse.measureNode(foot, foot + SIMD3(0, w.dimensions.y, 0),
-                                                                   text: "Ceiling " + FloorPlanPDF.fine(w.dimensions.y)))
+                                                                   text: "Ceiling " + FloorPlanPDF.fine(w.dimensions.y), tag: 0.24))
         }
         model = built
     }

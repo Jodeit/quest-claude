@@ -126,6 +126,8 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         onSpotPlaced?(front, SIMD3(-flat.x, 0, -flat.y))
     }
     private var detailGuide: DetailGuide?
+    /// The unit being detailed has its front captured (it's at the tilt step, or done).
+    var detailHeld: Bool { detailGuide?.isHeld ?? false }
     var onDetail: ((DetailGuide.Step, String) -> Void)?
     /// The photo-real pass: ARKit's own mesh reconstruction after RoomPlan, in the same session.
     private(set) var meshPass = false

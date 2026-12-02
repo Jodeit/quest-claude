@@ -199,6 +199,9 @@ struct DetailGuide {
     private var pitchLow: Float = .infinity, pitchHigh: Float = -.infinity
 
     /// `holding`: the person is already in front of it, holding still (a spot just added): straight to the tilt.
+    /// Its front is captured: held still in front of it a second (at the tilt step, or done).
+    var isHeld: Bool { held }
+
     init(target: DetailTarget, holding: Bool = false) {
         self.target = target
         held = holding

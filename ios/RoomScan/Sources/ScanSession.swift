@@ -233,7 +233,7 @@ final class ScanSession: ObservableObject, Identifiable {
         }
     }
 
-    func finishMeshPass() {
+    func finishMeshPass(spotPreviews: Bool = true) {
         guard meshPassRunning, case let .done(saved) = phase else { return }
         let mesh = controller.finishMeshPass()
         meshPassRunning = false
@@ -248,6 +248,9 @@ final class ScanSession: ObservableObject, Identifiable {
         serverStatus = "Detailed 3D saved: \(mesh.triangleCount) triangles, \(frames.count) more frames."
         let current = library.scans.first { $0.id == saved.id } ?? saved
         checklist = buildChecklist(current)  // the mesh may have confirmed more shelf edges
+        // The 360 views of the spots stood at: the whole-room pass's. After detailing units they only
+        // crowded the saved screen (the unit list squeezed to "Tall shelvin…").
+        guard spotPreviews else { return }
         let all = controller.keyframes
         Task {
             let made = await Task.detached(priority: .userInitiated) { SpotPreview.make(frames: all) }.value
@@ -413,13 +416,19 @@ final class ScanSession: ObservableObject, Identifiable {
     /// are drawn again from them (in the background, as after the quick pass).
     func finishDetailing() {
         guard detailing, case let .done(saved) = phase else { return }
+        // Done during a unit's tilt: its front is already captured, so it counts (a session tapped Done
+        // there and the unit stayed orange in the list).
+        if let u = detailCurrent, controller.detailHeld, !detailed.contains(u.object) {
+            detailed.insert(u.object)
+            recorder?.event("detail done", ["unit": u.target.label, "during": "tilt"])
+        }
         detailing = false
         detailCurrent = nil
         detailText = nil
         addingSpot = false
         addOnly = false
         controller.placingSpot = false
-        finishMeshPass()
+        finishMeshPass(spotPreviews: false)
         // A spot was added: ask what it is ("Shoe shelf"), now the camera's down.
         if let spot = lastAdded {
             lastAdded = nil
