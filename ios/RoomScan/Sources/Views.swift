@@ -297,6 +297,8 @@ struct ScanScreen: View {
     @State private var confirmFinish3D = false
     @State private var viewing3D: SavedScan?
     @State private var tapeUnit: ScanSession.UnitCheck?
+    /// A unit tapped in the 3D preview: detail it, or tape it.
+    @State private var pickedUnit: ScanSession.UnitCheck?
     @State private var spotName = ""
     @State private var askNext = false
     @State private var askRename = false
@@ -315,8 +317,13 @@ struct ScanScreen: View {
                 // RoomPlan's gray render). Redrawn once the wall photos are in.
                 // In the space above the panel: full screen, most of it sat behind the panel.
                 GeometryReader { geo in
-                    RoomPreview(scan: scan, version: "\(scan.id)-\(session.elevationNote == nil)-\(session.checklist.count)")
-                        .frame(height: geo.size.height * 0.55)
+                    RoomPreview(scan: scan,
+                                version: "\(scan.id)-\(session.elevationNote == nil)-\(session.checklist.map(\.label))-\(session.detailed.count)",
+                                units: session.checklist, detailed: session.detailed) { unit in
+                        session.recorder?.event("tap", ["button": "Unit in 3D", "unit": unit.target.label])
+                        pickedUnit = unit
+                    }
+                        .frame(height: geo.size.height * 0.62)
                         .frame(maxHeight: .infinity, alignment: .top)
                 }
                 .background(Color(uiColor: .systemGroupedBackground))
@@ -394,6 +401,18 @@ struct ScanScreen: View {
             Button("Later", role: .cancel) { spotName = ""; session.nameSpot = nil }
         } message: {
             Text("A name for the spot you added, as the report will call it.")
+        }
+        .confirmationDialog(pickedUnit?.label ?? "", isPresented: Binding(get: { pickedUnit != nil }, set: { if !$0 { pickedUnit = nil } }),
+                            titleVisibility: .visible, presenting: pickedUnit) { unit in
+            Button(session.detailed.contains(unit.object) ? "Detail again" : "Detail") {
+                session.recorder?.event("tap", ["button": "Detail", "unit": unit.target.label])
+                session.startDetailing(from: unit)
+            }
+            Button("Tape measurements") {
+                session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
+                tapeUnit = unit
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $tapeUnit) { unit in
             if let scan = session.savedScan { MeasurementsView(scan: scan, only: unit.object) }
@@ -865,52 +884,23 @@ struct BeforeYouLeave: View {
     /// Opens the tape sheet for one unit.
     var onTape: (ScanSession.UnitCheck) -> Void = { _ in }
 
+    /// Compact: the units are in the 3D model above now, tinted and tappable (the owner wanted the spots
+    /// in the model and the space at the bottom back). Here, only how far along it is and the way to
+    /// add a unit RoomPlan missed ("it keeps missing the shelf across the right").
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Spots to detail").font(.subheadline.weight(.semibold))
-            if session.checklist.isEmpty {
-                Text("The scan found no shelving or cabinets here.").font(.caption).foregroundStyle(.secondary)
-            }
-            if !session.checklist.isEmpty {
-            HStack(alignment: .top, spacing: 10) {
-                SpotsMap(walls: session.planWalls, entry: session.planEntry, units: session.checklist,
-                         done: session.detailed)
-                    .frame(width: 96, height: 96)
-                VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(session.checklist.enumerated()), id: \.element.id) { n, unit in
-                let done = session.detailed.contains(unit.object) || unit.hasPhoto
-                HStack(spacing: 8) {
-                    // The number on the map beside the list.
-                    Text("\(n + 1)").font(.caption2.weight(.bold)).foregroundStyle(.black)
-                        .frame(width: 16, height: 16).background(done ? Color.green : Color.orange, in: Circle())
-                    Text(unit.label).font(.caption).lineLimit(2)
-                    Spacer()
-                    // Detail the ones where product goes: its front and shelves, in place on the plan.
-                    Button(done ? "Redo" : "Detail") {
-                        session.recorder?.event("tap", ["button": "Detail", "unit": unit.target.label])
-                        session.startDetailing(from: unit)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
-                    Button("Tape") {
-                        session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
-                        onTape(unit)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini)
-                }
-            }
-                }
-            }
-            }
+        let n = session.checklist.count
+        let done = session.checklist.filter { session.detailed.contains($0.object) || $0.hasPhoto }.count
+        VStack(alignment: .leading, spacing: 8) {
+            Text(n == 0 ? "The scan found no shelving or cabinets. Add any it missed."
+                 : "\(n) spot\(n == 1 ? "" : "s"), \(done) detailed. Tap one in the model to detail or tape it.")
+                .font(.caption).foregroundStyle(.secondary)
             // A unit the scan missed: the camera comes up and it's placed where the person stands facing it.
             Button {
                 session.recorder?.event("tap", ["button": "Add a spot it missed"])
                 session.startAddingSpot()
             } label: { Label("Add a spot it missed", systemImage: "plus.circle") }
-                .font(.caption.weight(.semibold))
-            // (The shelf heights the LiDAR didn't confirm are drawn dashed in the report; a note here
-            // about them crowded the list.)
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

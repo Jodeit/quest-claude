@@ -176,6 +176,7 @@ enum Dollhouse {
             let key = "\(i + 1) \(FloorPlanPDF.objectLabel(o.category))"
             if let tag = label(FloorPlanPDF.shown(key, names)) {
                 tag.simdPosition = simd_make_float3(o.transform.columns.3) + SIMD3(0, o.dimensions.y / 2 + 0.12, 0)
+                tag.name = "tag:\(r):\(i)"
                 root.addChildNode(tag)
             }
         }
@@ -267,7 +268,7 @@ enum Dollhouse {
     }
 
     /// A name tag that always faces the viewer.
-    private static func label(_ text: String, height: CGFloat = 0.11) -> SCNNode? {
+    static func label(_ text: String, height: CGFloat = 0.11) -> SCNNode? {
         let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 36, weight: .semibold),
                                                     .foregroundColor: UIColor.black]
         let size = (text as NSString).size(withAttributes: attrs)
@@ -488,24 +489,89 @@ struct RoomPreview: View {
     let scan: SavedScan
     /// Rebuilt when this changes (the wall photos arriving, a detailed 3D, a spot added).
     let version: String
+    /// The units (RoomPlan's and those added by hand): tinted orange until detailed, then green, and
+    /// tappable, which is where detailing starts now (the owner: "the detail spots could be more
+    /// embedded into the 3D model, and then we could save the space at the bottom").
+    var units: [ScanSession.UnitCheck] = []
+    var detailed: Set<Int> = []
+    var onUnit: (ScanSession.UnitCheck) -> Void = { _ in }
     @State private var model: Dollhouse.Model?
+    @State private var hidden: [String] = []
 
     var body: some View {
         ZStack(alignment: .top) {
             if let model {
-                SceneViewer(model: model) { _, _ in }
+                SceneViewer(model: model) { name, _ in tapped(name) }
                     .id(version)
             } else {
                 Color(uiColor: .systemGroupedBackground)
                 ProgressView().padding(.top, 160)
             }
-            Text("Hatched: walls no photo saw. Drag to turn, pinch to zoom.")
-                .font(.caption2)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(.top, 56)
+            VStack(spacing: 6) {
+                Text("Tap a unit to detail it, a wall to hide it. Hatched: no photo there.")
+                    .font(.caption2)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                if !hidden.isEmpty {
+                    Button {
+                        for name in hidden { model?.scene.rootNode.childNode(withName: name, recursively: false)?.isHidden = false }
+                        hidden = []
+                    } label: { Label("Show all walls", systemImage: "eye") }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                }
+            }
+            .padding(.top, 56)
         }
         .task(id: version) { await load() }
+    }
+
+    /// A wall: hidden, to see in past it ("tap a wall and hide it"). A unit: offered for detailing.
+    private func tapped(_ name: String?) {
+        guard let name else { return }
+        if name.hasPrefix("wall:") {
+            model?.scene.rootNode.childNode(withName: name, recursively: false)?.isHidden = true
+            hidden.append(name)
+        } else if name.hasPrefix("object:"), let i = Int(name.split(separator: ":").last ?? ""),
+                  let unit = units.first(where: { $0.object == i }) {
+            onUnit(unit)
+        } else if name.hasPrefix("added:"), let i = Int(name.dropFirst(6)), let unit = units.first(where: { $0.object == i }) {
+            onUnit(unit)
+        }
+    }
+
+    /// The units in their colours, with the names the list uses; spots added by hand as boxes of their own.
+    private func markUnits(_ root: SCNNode) {
+        for (n, u) in units.enumerated() {
+            let colour = (detailed.contains(u.object) || u.hasPhoto ? UIColor.systemGreen : UIColor.systemOrange)
+                .withAlphaComponent(0.45)
+            let node: SCNNode
+            if u.object < AddedSpot.objectBase {
+                guard let existing = root.childNode(withName: "object:0:\(u.object)", recursively: false) else { continue }
+                node = existing
+                root.childNode(withName: "tag:0:\(u.object)", recursively: false)?.removeFromParentNode()
+            } else {
+                let box = SCNBox(width: CGFloat(u.width), height: CGFloat(u.height), length: 0.4, chamferRadius: 0.01)
+                node = SCNNode(geometry: box)
+                node.name = "added:\(u.object)"
+                // Its axes: across its front, up, out of its front; standing behind its front.
+                let x = u.along, y = SIMD3<Float>(0, 1, 0), z = u.normal
+                let c = u.front - z * 0.2
+                node.simdTransform = simd_float4x4(SIMD4(x, 0), SIMD4(y, 0), SIMD4(z, 0), SIMD4(c, 1))
+                root.addChildNode(node)
+            }
+            let m = SCNMaterial()
+            m.diffuse.contents = colour
+            m.transparencyMode = .dualLayer
+            m.lightingModel = .lambert
+            node.geometry?.materials = [m]
+            if let tag = Dollhouse.label("\(n + 1) · \(u.label)", height: 0.18) {
+                let top = node.simdWorldPosition + SIMD3(0, (u.height > 0 ? u.height : 0.5) / 2 + 0.18, 0)
+                tag.simdPosition = top
+                tag.renderingOrder = 11
+                root.addChildNode(tag)
+            }
+        }
     }
 
     private func load() async {
@@ -514,6 +580,8 @@ struct RoomPreview: View {
                                   photos: library.photos(for: scan).map { $0.0 }, names: library.names(for: scan),
                                   floor: library.floorImage(for: scan))
         let built = await Task.detached(priority: .userInitiated) { Dollhouse.build([part]) }.value
+        hidden = []
+        markUnits(built.scene.rootNode)
         let floorY = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
         let centres = room.walls.map { simd_make_float3($0.transform.columns.3) }
         let middle = centres.isEmpty ? SIMD3<Float>(0, 0, 0) : centres.reduce(.zero, +) / Float(centres.count)
@@ -665,7 +733,7 @@ struct SceneViewer: UIViewRepresentable {
                 while let n = node {
                     if let name = n.name {
                         if name.hasPrefix("measure") { break }
-                        if ["photo:", "object:", "wall:", "floor:", "mesh:"].contains(where: { name.hasPrefix($0) }) {
+                        if ["photo:", "object:", "added:", "wall:", "floor:", "mesh:"].contains(where: { name.hasPrefix($0) }) {
                             named.append((name, hit.simdWorldCoordinates))
                             break
                         }
