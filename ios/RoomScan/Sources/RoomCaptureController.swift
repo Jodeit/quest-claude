@@ -345,11 +345,15 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func start() {
         guard !running else { return }
         meshPaused = false  // RoomPlan runs its own configuration
+        sharedMesh = false
+        sharedTried = false
+        sharedSince = ProcessInfo.processInfo.systemUptime
         captureView.captureSession.run(configuration: RoomCaptureSession.Configuration())
         running = true
         overlay.start()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
+                self?.meshDuringScan()
                 self?.pollKeyframe()
                 self?.updateCoverage()
                 self?.updateHint()
@@ -416,9 +420,26 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             meshPaused = false
             meshJump = sessionToRoom
             arSession.run(config)
+        } else if let saved = worldMap,
+                  let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: saved.data) {
+            // The switch relocalized against the room's own world map (saved when the room was done): ARKit
+            // then puts the session back in the map's coordinates, which the room's are a known jump from.
+            // Measuring the switch instead (the phone's pose, a marker) was off by up to 27 degrees.
+            let config = ARWorldTrackingConfiguration()
+            config.sceneReconstruction = .mesh
+            config.initialWorldMap = map
+            relocalizeTo = saved.toRoom
+            switchTime = ProcessInfo.processInfo.systemUptime
+            switchMarker = nil
+            preSwitchPose = nil
+            meshJump = nil
+            fitsLeft = 0
+            fitChecked = false
+            arSession.run(config, options: [.resetTracking, .removeExistingAnchors])
         } else {
             let config = ARWorldTrackingConfiguration()
             config.sceneReconstruction = .mesh
+            relocalizeTo = nil
             preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
             // A marker left where the phone is: ARKit keeps anchors where they are in the room, so where it
             // has the marker after the switch gives the switch's move exactly. (From the phone's pose either
@@ -489,6 +510,8 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// The photo-real pass's session is paused between rounds (see finishMeshPass).
     private var meshPaused = false
     private var switchMarker: (id: UUID, room: simd_float4x4)?
+    /// After a switch onto the room's world map: the jump to take once ARKit has relocalized.
+    private var relocalizeTo: simd_float4x4?
     /// How the switch was measured ("marker" or "pose"), and how far the two measures were apart.
     var onAligned: ((_ method: String, _ apart: Float, _ turned: Float) -> Void)?
     /// Fits of the mesh to RoomPlan's walls still to take into the alignment (one, after a switch measured
@@ -565,6 +588,12 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     private func pollKeyframe() {
         guard running || meshPass, let frame = captureView.captureSession.arSession.currentFrame,
               case .normal = frame.camera.trackingState else { return }
+        if meshPass, meshJump == nil, let toRoom = relocalizeTo {
+            // Tracking is normal only once ARKit has found its place in the world map.
+            meshJump = toRoom
+            relocalizeTo = nil
+            onAligned?("world map", Float(ProcessInfo.processInfo.systemUptime - switchTime), 0)
+        }
         if meshPass, meshJump == nil {
             guard frame.timestamp > switchTime + 0.05, let pre = preSwitchPose else { return }
             let byPose = LiDARMesh.yawTranslation(pre * frame.camera.transform.inverse)
@@ -867,6 +896,8 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     /// The room's scan is meshing too (RoomPlan's configuration, with ARKit's mesh reconstruction added).
     private var sharedMesh = false
+    private var sharedTried = false
+    private var sharedSince: TimeInterval = 0
     /// What RoomPlan ran on the session, and whether meshing was added: logged to see it work.
     var onSharedSession: (([String: Any]) -> Void)?
 
@@ -878,10 +909,15 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// then builds while the room is scanned, so the detail pass needs no switch of configuration (each
     /// switch moved ARKit's origin, which the alignment then had to measure).
     private func meshDuringScan() {
-        sharedMesh = false
-        guard running else { return }
+        guard running, !sharedTried else { return }
         let config = arSession.configuration
-        var info: [String: Any] = ["config": config.map { String(describing: type(of: $0)) } ?? "none"]
+        // RoomPlan hadn't run its configuration yet when it said it had started (a session logged "none"
+        // at 1.2 s): tried four times a second, for up to 8 s.
+        let waited = ProcessInfo.processInfo.systemUptime - sharedSince
+        if config == nil, waited < 8 { return }
+        sharedTried = true
+        var info: [String: Any] = ["config": config.map { String(describing: type(of: $0)) } ?? "none",
+                                   "waited": (waited * 10).rounded() / 10]
         if let world = config as? ARWorldTrackingConfiguration, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh),
            let copy = world.copy() as? ARWorldTrackingConfiguration {
             info["meshing"] = world.sceneReconstruction == .mesh ? "already" : "added"
