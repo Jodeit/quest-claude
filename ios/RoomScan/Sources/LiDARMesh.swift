@@ -365,7 +365,7 @@ struct LiDARMesh {
                 elements.append(SCNGeometryElement(indices: idx, primitiveType: .triangles))
                 let m = SCNMaterial()
                 if k >= 0 {
-                    if images[k] == nil { images[k] = UIImage(contentsOfFile: frames[k].1.path) }
+                    if images[k] == nil { images[k] = Dollhouse.displayImage(frames[k].1, maxSide: 960) }
                     m.diffuse.contents = images[k] ?? UIColor(white: 0.82, alpha: 1)
                 } else {
                     m.diffuse.contents = UIColor(white: 0.82, alpha: 1)

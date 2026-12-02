@@ -158,6 +158,8 @@ struct ScanRow: View {
     @State private var showDollhouse = false
     @State private var showMeasurements = false
     @State private var rebuilding = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -210,6 +212,10 @@ struct ScanRow: View {
                             }
                         } label: { Label("Share feedback session (.zip)", systemImage: "waveform") }
                     }
+                    Button {
+                        newName = scan.name
+                        renaming = true
+                    } label: { Label("Rename…", systemImage: "pencil") }
                     Divider()
                     Button {
                         showNames = true
@@ -285,6 +291,11 @@ struct ScanRow: View {
         .quickLookPreview($planPreview)  // its share button sends the PDF on (Mail, AirDrop, Files)
         .sheet(isPresented: $showProducts) { ProductsView(scan: scan) }
         .sheet(isPresented: $showNames) { SpotNamesView(scan: scan) }
+        .alert("Rename room", isPresented: $renaming) {
+            TextField("Pantry", text: $newName)
+            Button("Save") { library.rename(scan, to: newName) }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $bundleURL) { url in ShareSheet(items: [url]) }
         .fullScreenCover(isPresented: $showDollhouse) { DollhouseView(scans: [scan]) }
         .sheet(isPresented: $showMeasurements) { MeasurementsView(scan: scan) }
@@ -350,6 +361,18 @@ struct ScanScreen: View {
                 .background(Color(uiColor: .systemGroupedBackground))
                 .ignoresSafeArea()
             }
+            if session.addingSpot {
+                // What Mark corner measures from: the middle of the screen.
+                ZStack {
+                    Circle().stroke(.white, lineWidth: 2).frame(width: 28, height: 28)
+                    Rectangle().fill(.white).frame(width: 2, height: 44)
+                    Rectangle().fill(.white).frame(width: 44, height: 2)
+                }
+                .shadow(color: .black.opacity(0.6), radius: 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
             Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
                 .onChange(of: session.photoCount) { flashOnce() }
             if live, !session.detailing, let coverage = session.coverage {
@@ -412,16 +435,16 @@ struct ScanScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(item: $viewing3D) { scan in DollhouseView(scans: [scan]) }
-        .alert("What is it?", isPresented: Binding(get: { session.nameSpot != nil }, set: { if !$0 { session.nameSpot = nil } })) {
+        .alert("Rename spot", isPresented: Binding(get: { session.nameSpot != nil }, set: { if !$0 { session.nameSpot = nil } })) {
             TextField("Shoe shelf", text: $spotName)
             Button("Save") {
                 if let spot = session.nameSpot { session.renameAddedSpot(spot.id, to: spotName) }
                 spotName = ""
                 session.nameSpot = nil
             }
-            Button("Later", role: .cancel) { spotName = ""; session.nameSpot = nil }
+            Button("Cancel", role: .cancel) { spotName = ""; session.nameSpot = nil }
         } message: {
-            Text("A name for the spot you added, as the report will call it.")
+            Text("As the report will call it.")
         }
         .confirmationDialog(pickedUnit?.label ?? "", isPresented: Binding(get: { pickedUnit != nil }, set: { if !$0 { pickedUnit = nil } }),
                             titleVisibility: .visible, presenting: pickedUnit) { unit in
@@ -432,6 +455,13 @@ struct ScanScreen: View {
             Button("Tape measurements") {
                 session.recorder?.event("tap", ["button": "Tape", "unit": unit.target.label])
                 tapeUnit = unit
+            }
+            if let spot = session.addedSpot(for: unit) {
+                Button("Rename") {
+                    session.recorder?.event("tap", ["button": "Rename spot", "unit": unit.target.label])
+                    spotName = spot.name
+                    session.nameSpot = spot
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -475,8 +505,9 @@ struct ScanScreen: View {
     private var header: some View {
         HStack(spacing: 8) {
             StatusDot(phase: session.phase, meshPass: session.meshPassRunning)
-            if session.phase == .scanning || session.phase == .processing {
-                // Scans start with a made-up name; tap it to name the room.
+            if session.phase == .scanning || session.phase == .processing
+                || (session.phase.isDone && !session.meshPassRunning && !session.detailing) {
+                // Scans start with a made-up name; tap it to name the room (after the save too).
                 Button {
                     session.recorder?.event("tap", ["button": "Rename"])
                     renameText = session.name.hasPrefix("Room ") ? "" : session.name
@@ -553,7 +584,15 @@ struct ScanScreen: View {
                     session.skipDetail()
                 } label: { Label(session.addingSpot ? "Cancel" : "Skip", systemImage: session.addingSpot ? "xmark" : "forward.end") }
                     .buttonStyle(.bordered)
-                if !session.addingSpot {
+                if session.addingSpot {
+                    // Two taps, top-left then bottom-right, give its real size (the default size had a
+                    // shelf's divides read off the wrong patch of wall).
+                    Button {
+                        session.recorder?.event("tap", ["button": "Mark corner"])
+                        session.markCorner()
+                    } label: { Label("Mark corner", systemImage: "scope") }
+                        .buttonStyle(.borderedProminent)
+                } else {
                     // A unit RoomPlan missed ("Didn't catch the shelf on the right"): stand in front of it.
                     Button {
                         session.recorder?.event("tap", ["button": "Add spot"])

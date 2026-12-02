@@ -92,38 +92,52 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     }
     /// The target outlined in the camera view, or an arrow toward it.
     private let detailOverlay = DetailOverlay()
-    /// Adding a spot RoomPlan missed: once the person holds still facing it, where the middle of the
-    /// screen meets it (the LiDAR's raycast) becomes its front, in room coordinates, with its out-facing
-    /// direction (toward the person, level).
-    var placingSpot = false { didSet { placeAnchor = nil; updateGray() } }
+    /// Adding a spot RoomPlan missed, by two corners: the person aims the crosshair at its top-left corner
+    /// and taps Mark, then its bottom-right. Where the LiDAR's raycast meets them gives its front's size
+    /// and place in room coordinates. (Marking its middle alone left its size a guess, and its shelves
+    /// were read from the wrong patch: "the divides were off".)
+    var placingSpot = false { didSet { corners = []; updateGray() } }
     /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
     var detailHolding = false
-    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>) -> Void)?
-    private var placeAnchor: (position: SIMD3<Float>, yaw: Float, since: TimeInterval)?
+    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>, _ width: Float, _ height: Float) -> Void)?
+    private var corners: [SIMD3<Float>] = []
+    private var lastLook = SIMD2<Float>(0, -1)
 
     private func placeStep(_ frame: ARFrame, jump: simd_float4x4) {
         let pose = jump * frame.camera.transform
-        let cam = simd_make_float3(pose.columns.3), look = -simd_make_float3(pose.columns.2)
-        var flat = SIMD2(look.x, look.z)
-        flat = simd_length(flat) > 1e-4 ? simd_normalize(flat) : SIMD2(0, -1)
-        let yaw = atan2(flat.x, flat.y)
-        guard let a = placeAnchor, simd_distance(a.position, cam) < 0.12, abs(DetailGuide.wrap(yaw - a.yaw)) < 0.25 else {
-            placeAnchor = (cam, yaw, frame.timestamp)
-            onDetail?(.hold, "Stand about a metre in front of the spot, facing it, and hold still.")
-            return
-        }
-        guard frame.timestamp - a.since >= 1 else {
-            onDetail?(.hold, "Hold still…")
-            return
-        }
-        var front = cam + simd_normalize(look) * 1.0  // if the LiDAR finds nothing: a metre ahead
+        let look = -simd_make_float3(pose.columns.2)
+        let flat = SIMD2(look.x, look.z)
+        if simd_length(flat) > 1e-4 { lastLook = simd_normalize(flat) }
+        onDetail?(.hold, corners.isEmpty ? "Aim the crosshair at the spot's top-left corner and tap Mark corner."
+                         : "Now aim at its bottom-right corner and tap Mark corner.")
+    }
+
+    /// The crosshair's point now, in room coordinates; false if the LiDAR found nothing there.
+    @discardableResult
+    func markCorner() -> Bool {
+        guard placingSpot, let frame = arSession.currentFrame, let jump = meshJump else { return false }
         let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
-        if let hit = arSession.raycast(query).first {
-            let p = simd_make_float3(jump * hit.worldTransform.columns.3)
-            if simd_distance(p, cam) > 0.3, simd_distance(p, cam) < 3.5 { front = p }
+        guard let hit = arSession.raycast(query).first else { return false }
+        let p = simd_make_float3(jump * hit.worldTransform.columns.3)
+        let cam = simd_make_float3((jump * frame.camera.transform).columns.3)
+        guard simd_distance(p, cam) > 0.2, simd_distance(p, cam) < 4 else { return false }
+        corners.append(p)
+        guard corners.count == 2 else { return true }
+        let a = corners[0], b = corners[1]
+        let normal = SIMD3(-lastLook.x, 0, -lastLook.y)
+        let along = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normal))
+        let width = abs(simd_dot(b - a, along)), height = abs(a.y - b.y)
+        guard width > 0.15, height > 0.08 else {
+            corners = []  // the same corner twice, or a sliver: start again
+            return false
         }
+        // The front's middle, on the nearer corner's plane (shelf fronts stand proud of the wall behind).
+        var front = (a + b) / 2
+        let nearer = simd_dot(a, normal) > simd_dot(b, normal) ? a : b
+        front += normal * (simd_dot(nearer - front, normal))
         placingSpot = false
-        onSpotPlaced?(front, SIMD3(-flat.x, 0, -flat.y))
+        onSpotPlaced?(front, normal, width, height)
+        return true
     }
     private var detailGuide: DetailGuide?
     /// The unit being detailed has its front captured (it's at the tilt step, or done).

@@ -232,13 +232,16 @@ struct DetailGuide {
         let toFront = SIMD2(target.front.x - cam.x, target.front.z - cam.z)
         let distance = simd_length(toFront)
         let n = SIMD2(target.normal.x, target.normal.z)
-        let inFront = simd_dot(SIMD2(cam.x - target.front.x, cam.z - target.front.z), n) > 0.3
+        // Above eye level (a high shelf): standing close underneath and looking up is how it's seen; a
+        // session got "Step back a little" eight times in 44 s under one.
+        let high = target.front.y - cam.y > 0.4
+        let inFront = simd_dot(SIMD2(cam.x - target.front.x, cam.z - target.front.z), n) > (high ? 0.1 : 0.3)
         let towards = distance > 1e-3 ? toFront / distance : flat
         if !inFront || distance > Self.farthest {
             anchor = nil
             return .walk(Self.direction(towards, heading: flat))
         }
-        if distance < Self.nearest {
+        if distance < (high ? 0.15 : Self.nearest) {
             anchor = nil
             return .stepBack
         }

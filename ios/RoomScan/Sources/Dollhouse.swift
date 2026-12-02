@@ -1,3 +1,4 @@
+import ImageIO
 import QuickLook
 import RoomPlan
 import SceneKit
@@ -88,7 +89,7 @@ enum Dollhouse {
             let plane = wallGeometry(width: w.dimensions.x, height: w.dimensions.y, transform: transform,
                                      holes: room.doors + room.openings)
             let m = SCNMaterial()
-            if let url = elevation?.1, let image = UIImage(contentsOfFile: url.path) {
+            if let url = elevation?.1, let image = displayImage(url) {
                 m.diffuse.contents = image
                 m.lightingModel = .constant  // a photo already has its light
             } else {
@@ -141,7 +142,7 @@ enum Dollhouse {
             root.addChildNode(node)
         }
         // The floor photo, laid on top: a plane over the floor's bounds, transparent outside it.
-        if let floor = part.floor, let image = UIImage(contentsOfFile: floor.1.path) {
+        if let floor = part.floor, let image = displayImage(floor.1) {
             let f = floor.0
             let plane = SCNPlane(width: CGFloat(f.maxX - f.minX), height: CGFloat(f.maxZ - f.minZ))
             let m = SCNMaterial()
@@ -265,6 +266,18 @@ enum Dollhouse {
             group.addChildNode(node)
         }
         return group
+    }
+
+    /// An image for the screen, at most `maxSide` pixels on its longer side, decoded small from the start
+    /// (ImageIO's thumbnailing). The 3D view was choppy with every photo at full size: the photo-real
+    /// model alone paints with up to 120 camera frames of 1920 px, a texture each.
+    static func displayImage(_ url: URL, maxSide: Int = 1024) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: maxSide,
+                                        kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     /// A name tag that always faces the viewer.
@@ -680,7 +693,8 @@ struct SceneViewer: UIViewRepresentable {
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.target = SCNVector3(model.center.x, model.center.y, model.center.z)
         view.autoenablesDefaultLighting = true
-        view.antialiasingMode = .multisampling4X
+        view.antialiasingMode = .multisampling2X  // 4X cost frames for little on a phone's screen
+        view.preferredFramesPerSecond = 60
         view.backgroundColor = .systemGroupedBackground
         let c = context.coordinator
         view.addGestureRecognizer(UITapGestureRecognizer(target: c, action: #selector(Coordinator.tap(_:))))

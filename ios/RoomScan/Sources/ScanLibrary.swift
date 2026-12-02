@@ -333,6 +333,17 @@ final class ScanLibrary: ObservableObject {
         reload()
     }
 
+    /// A new name for a saved room; its report is redrawn with it when next opened.
+    @discardableResult func rename(_ scan: SavedScan, to name: String) -> SavedScan? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return nil }
+        var s = scans.first { $0.id == scan.id } ?? scan
+        s.name = n
+        try? FileManager.default.removeItem(at: planURL(s))
+        update(s)
+        return s
+    }
+
     func delete(_ scan: SavedScan) {
         try? FileManager.default.removeItem(at: folder(scan))
         reload()

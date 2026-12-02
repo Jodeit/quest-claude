@@ -148,8 +148,8 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onDetail = { [weak self] step, text in
             Task { @MainActor in self?.detailStep(step, text) }
         }
-        controller.onSpotPlaced = { [weak self] front, normal in
-            Task { @MainActor in self?.spotPlaced(front: front, normal: normal) }
+        controller.onSpotPlaced = { [weak self] front, normal, width, height in
+            Task { @MainActor in self?.spotPlaced(front: front, normal: normal, width: width, height: height) }
         }
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
@@ -172,10 +172,18 @@ final class ScanSession: ObservableObject, Identifiable {
     /// scanning (the saved scan and the server copy both take it).
     func rename(to new: String) {
         let n = new.trimmingCharacters(in: .whitespaces)
-        guard !n.isEmpty, n != name, phase == .scanning || phase == .processing else { return }
+        guard !n.isEmpty, n != name else { return }
         recorder?.event("rename", ["from": name, "to": n])
-        name = n
-        renamed = true
+        switch phase {
+        case .scanning, .processing:
+            name = n
+            renamed = true
+        case let .done(saved):
+            // After the save too ("being able to easily rename a room"): the library copy takes it.
+            name = n
+            if let renamedScan = library.rename(saved, to: n) { phase = .done(renamedScan) }
+        default: return
+        }
     }
 
     func finish() {
@@ -205,7 +213,6 @@ final class ScanSession: ObservableObject, Identifiable {
         outline = nil
         detailed = []
         addOnly = false
-        lastAdded = nil
         counts = Counts()
         serverScanID = nil
         latest = nil
@@ -322,10 +329,15 @@ final class ScanSession: ObservableObject, Identifiable {
 
     /// Placing a spot: the camera is up, waiting for the person to hold still in front of it.
     @Published private(set) var addingSpot = false
-    /// The spot just added, to be named once detailing ends.
+    /// An added spot being renamed (from the 3D preview's unit menu).
     @Published var nameSpot: AddedSpot?
     private var addOnly = false
-    private var lastAdded: AddedSpot?
+
+    /// The added spot behind a unit in the list, if it is one.
+    func addedSpot(for unit: UnitCheck) -> AddedSpot? {
+        guard unit.object >= AddedSpot.objectBase, let saved = savedScan else { return nil }
+        return library.addedSpots(for: saved).first { $0.object == unit.object }
+    }
 
     /// From the saved screen (the camera comes up just for this) or during a round of detailing.
     func startAddingSpot() {
@@ -348,22 +360,35 @@ final class ScanSession: ObservableObject, Identifiable {
         detailCurrent = nil
         controller.detailTarget = nil
         controller.placingSpot = true
-        detailText = "Stand about a metre in front of the spot, facing it, and hold still."
+        detailText = "Aim the crosshair at the spot's top-left corner and tap Mark corner."
         recorder?.event("add spot", [:])
     }
 
-    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>) {
+    /// The crosshair's corner, marked (Add spot): the second one places the spot.
+    func markCorner() {
+        guard addingSpot else { return }
+        let ok = controller.markCorner()
+        recorder?.event("corner", ["ok": ok])
+        if !ok { detailText = "Couldn't find a surface there. Aim right at the shelf's edge and tap Mark corner again." }
+    }
+
+    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float) {
         guard addingSpot, case let .done(saved) = phase else { return }
         var spots = library.addedSpots(for: saved)
         let id = (spots.map(\.id).max() ?? 0) + 1
+        // Named like the units RoomPlan found ("High shelf, far wall"), from its marked size and place:
+        // asking each time ("What is it?") had all three spots of a session renamed by hand to "Shelf".
+        let kind = UnitNames.kind(width: width, height: height, bottom: front.y - height / 2 - planFloorY)
         let place = UnitNames.place(of: front, entry: planEntry)
-        let spot = AddedSpot(id: id, name: "Added spot" + (place.map { ", \($0)" } ?? ""),
-                             front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z])
+        let spot = AddedSpot(id: id, name: kind + (place.map { ", \($0)" } ?? ""),
+                             front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z],
+                             width: width, height: height)
         spots.append(spot)
         library.saveAddedSpots(spots, for: saved)
-        recorder?.event("spot added", ["id": id, "front": [front.x, front.y, front.z].map { ($0 * 100).rounded() / 100 }])
+        recorder?.event("spot added", ["id": id, "name": spot.name, "width": (width * 100).rounded() / 100,
+                                       "height": (height * 100).rounded() / 100,
+                                       "front": [front.x, front.y, front.z].map { ($0 * 100).rounded() / 100 }])
         addingSpot = false
-        lastAdded = spot
         checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
         // Straight on to its tilt: the person is already in front of it, holding still.
         guard let unit = checklist.first(where: { $0.object == spot.object }) else { return }
@@ -429,11 +454,6 @@ final class ScanSession: ObservableObject, Identifiable {
         addOnly = false
         controller.placingSpot = false
         finishMeshPass(spotPreviews: false)
-        // A spot was added: ask what it is ("Shoe shelf"), now the camera's down.
-        if let spot = lastAdded {
-            lastAdded = nil
-            nameSpot = spot
-        }
         let n = detailed.count
         serverStatus = n == 0 ? "" : "Detailed \(n) spot\(n == 1 ? "" : "s"). Tape anything that needs exact sizes."
         guard let data = try? library.json(for: saved), let room = try? JSONDecoder().decode(CapturedRoom.self, from: data)
@@ -542,8 +562,12 @@ final class ScanSession: ObservableObject, Identifiable {
             return (SIMD2(c.x - x.x, c.z - x.z), SIMD2(c.x + x.x, c.z + x.z))
         }
         planEntry = entry
+        planFloorY = floorY
         return out
     }
+
+    /// The saved room's floor height, for naming spots added by hand.
+    private(set) var planFloorY: Float = 0
 
     /// The saved room's walls (top view) and where the scan started, for the map beside the spots list.
     @Published private(set) var planWalls: [(SIMD2<Float>, SIMD2<Float>)] = []
