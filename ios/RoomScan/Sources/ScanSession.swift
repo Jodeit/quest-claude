@@ -360,7 +360,7 @@ final class ScanSession: ObservableObject, Identifiable {
         detailCurrent = nil
         controller.detailTarget = nil
         controller.placingSpot = true
-        detailText = "Aim the crosshair at the spot's top-left corner and tap Mark corner."
+        detailText = RoomCaptureController.firstMarkText
         recorder?.event("add spot", [:])
     }
 
@@ -369,7 +369,6 @@ final class ScanSession: ObservableObject, Identifiable {
         guard addingSpot else { return }
         let ok = controller.markCorner()
         recorder?.event("corner", ["ok": ok])
-        if !ok { detailText = "Couldn't find a surface there. Aim right at the shelf's edge and tap Mark corner again." }
     }
 
     private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>, width: Float, height: Float) {

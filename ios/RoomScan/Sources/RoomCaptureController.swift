@@ -108,31 +108,57 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         let look = -simd_make_float3(pose.columns.2)
         let flat = SIMD2(look.x, look.z)
         if simd_length(flat) > 1e-4 { lastLook = simd_normalize(flat) }
-        onDetail?(.hold, corners.isEmpty ? "Aim the crosshair at the spot's top-left corner and tap Mark corner."
-                         : "Now aim at its bottom-right corner and tap Mark corner.")
+        // A failed mark's reason stays up a few seconds (it was replaced at once, so nothing said why).
+        if let p = markProblem, frame.timestamp < p.until {
+            onDetail?(.hold, p.text)
+            return
+        }
+        onDetail?(.hold, corners.isEmpty ? Self.firstMarkText : "Now aim at its other end and tap Mark corner.")
+    }
+    static let firstMarkText = "Aim the crosshair at one end of the spot (a shelf's edge, or a cupboard's top corner) and tap Mark corner."
+    private var markProblem: (text: String, until: TimeInterval)?
+    private func problem(_ text: String, _ frame: ARFrame) -> Bool {
+        markProblem = (text, frame.timestamp + 3)
+        return false
     }
 
-    /// The crosshair's point now, in room coordinates; false if the LiDAR found nothing there.
+    /// The crosshair's point now, in room coordinates. Two marks give the spot: its front runs between
+    /// them. Marks at one height are a shelf's two ends (a session marked a top shelf's edge that way and
+    /// was refused as "too flat" each time): the spot is the space on the shelf, 35 cm above its edge.
+    /// Marks at different heights are a cupboard's opposite corners. False, with the reason shown, if
+    /// it didn't take.
     @discardableResult
     func markCorner() -> Bool {
         guard placingSpot, let frame = arSession.currentFrame, let jump = meshJump else { return false }
         let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
-        guard let hit = arSession.raycast(query).first else { return false }
+        guard let hit = arSession.raycast(query).first else {
+            return problem("Couldn't find a surface there. Aim right at the edge and tap Mark corner again.", frame)
+        }
         let p = simd_make_float3(jump * hit.worldTransform.columns.3)
         let cam = simd_make_float3((jump * frame.camera.transform).columns.3)
-        guard simd_distance(p, cam) > 0.2, simd_distance(p, cam) < 4 else { return false }
+        guard simd_distance(p, cam) > 0.2, simd_distance(p, cam) < 4 else {
+            return problem("That's too close or too far: stand a metre or two back and tap Mark corner again.", frame)
+        }
+        markProblem = nil
         corners.append(p)
         guard corners.count == 2 else { return true }
         let a = corners[0], b = corners[1]
-        let normal = SIMD3(-lastLook.x, 0, -lastLook.y)
-        let along = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normal))
-        let width = abs(simd_dot(b - a, along)), height = abs(a.y - b.y)
-        guard width > 0.15, height > 0.08 else {
-            corners = []  // the same corner twice, or a sliver: start again
-            return false
+        var span = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
+        let width = simd_length(span)
+        guard width > 0.15 else {
+            corners = [a]  // the same place twice: keep the first, try the other end again
+            return problem("Both marks are in the same place: aim at the spot's other end and tap Mark corner.", frame)
         }
-        // The front's middle, on the nearer corner's plane (shelf fronts stand proud of the wall behind).
+        span /= width
+        // Its front faces the person: level, square to the line between the marks.
+        var normal = SIMD3<Float>(-span.z, 0, span.x)
+        if simd_dot(normal, SIMD3(-lastLook.x, 0, -lastLook.y)) < 0 { normal = -normal }
+        let measured = abs(a.y - b.y)
+        let shelf = measured < 0.25
+        let height: Float = shelf ? 0.35 : measured
+        // The front's middle, on the nearer mark's plane (shelf fronts stand proud of the wall behind).
         var front = (a + b) / 2
+        if shelf { front.y = Swift.max(a.y, b.y) + height / 2 }
         let nearer = simd_dot(a, normal) > simd_dot(b, normal) ? a : b
         front += normal * (simd_dot(nearer - front, normal))
         placingSpot = false

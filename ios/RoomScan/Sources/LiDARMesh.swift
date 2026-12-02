@@ -476,6 +476,9 @@ struct LiDARMesh {
     /// Cleans up what made the model look rough ("lots of jagged edges"): the ragged fringe where the
     /// LiDAR's mesh runs out (triangles hanging on by one edge), loose bits floating in the air, and
     /// light grey specks where a triangle had no photo of its own (it takes a neighbour's).
+    /// Off in renders comparing with and without (Tests/RenderScan.swift, NOFILL=1).
+    nonisolated(unsafe) static var fillUnpainted = true
+
     static func tidy(choice: inout [Int], keep: inout [Bool], faces: [UInt32], positions: [SIMD3<Float>]) {
         let tri = choice.count
         guard faces.count == tri * 3 else { return }
@@ -494,7 +497,7 @@ struct LiDARMesh {
             }
             if members.count < 60 { for t in members { keep[t] = false } }
         }
-        for _ in 0..<8 {
+        for _ in 0..<(fillUnpainted ? 8 : 0) {
             var changed = false
             for t in 0..<tri where keep[t] && choice[t] < 0 {
                 if let n = nb[t].first(where: { choice[$0] >= 0 }) { choice[t] = choice[n]; changed = true }

@@ -72,7 +72,12 @@ enum Dollhouse {
                 let lo = ends.reduce(first) { simd_min($0, $1) }, hi = ends.reduce(first) { simd_max($0, $1) }
                 bounds = (SIMD3(lo.x - 0.4, floorY - 0.3, lo.z - 0.4), SIMD3(hi.x + 0.4, (ceilingY ?? hi.y + 2) + 0.3, hi.z + 0.4))
             }
-            let nodes = mesh.texturedNodes(frames: part.frames, ceilingY: ceilingY, bounds: bounds)
+            // Painted with the 3D pass's own photos (M…): they share the mesh's coordinates. The quick
+            // pass's photos (F…) are placed through the hand-over between the two passes, which can be
+            // off, and painted things onto the wrong surfaces ("puts the computer monitor in front of me
+            // toward the back corner").
+            let own = part.frames.filter { $0.1.lastPathComponent.hasPrefix("M") }
+            let nodes = mesh.texturedNodes(frames: own.isEmpty ? part.frames : own, ceilingY: ceilingY, bounds: bounds)
             nodes.model.name = "mesh:\(r)"
             nodes.ceiling.name = "ceiling:\(r)"
             nodes.ceiling.isHidden = true  // shown when walking
