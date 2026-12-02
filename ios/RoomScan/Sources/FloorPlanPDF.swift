@@ -86,6 +86,12 @@ enum FloorPlanPDF {
                 guard hasFront || hasProducts || hasPhotos || names[key] != nil || o.category == .storage else { continue }
                 spotIndexes.append(i)
             }
+            // Spots added by hand (RoomPlan missed them): sized as taped, else as found.
+            func addedSize(_ a: AddedSpot) -> SIMD3<Float> {
+                SIMD3(measured.confirmed["\(a.key)|width"] ?? a.width, measured.confirmed["\(a.key)|height"] ?? a.height,
+                      measured.confirmed["\(a.key)|depth"] ?? a.depth)
+            }
+            for a in added { plan.add(a, size: addedSize(a)) }
             let wallPages = Set(elevations.map { $0.0.wall }.filter { $0 < room.walls.count })
             // The plan links each wall to its elevation page and each spot to its page (front elevation).
             begin(pdf, pager, page)
@@ -103,11 +109,6 @@ enum FloorPlanPDF {
                                            size: "\(units.ftIn(d.x)) × \(units.ftIn(d.z)) × \(units.ftIn(d.y))",
                                            qty: here.reduce(0) { $0 + $1.qty }, subtotal: subtotal(here)))
                 seen.append(key)
-            }
-            // Spots added by hand (RoomPlan missed them): sized as taped, else placeholders.
-            func addedSize(_ a: AddedSpot) -> SIMD3<Float> {
-                SIMD3(measured.confirmed["\(a.key)|width"] ?? a.width, measured.confirmed["\(a.key)|height"] ?? a.height,
-                      measured.confirmed["\(a.key)|depth"] ?? a.depth)
             }
             for a in added {
                 let here: [ProductLine] = products.filter { $0.location == a.key }
@@ -138,16 +139,17 @@ enum FloorPlanPDF {
             for a in added {
                 drawSpot(key: a.key, label: a.name, size: addedSize(a), front: fronts.first { $0.0.object == a.object },
                          products: products.filter { $0.location == a.key }, photos: [], units: units, name: name,
-                         measured: measured, page: page, pdf: pdf, pager: pager)
+                         measured: measured, page: page, pdf: pdf, pager: pager, link: Link.added(a.id))
             }
             for (e, url) in elevations.sorted(by: { $0.0.wall < $1.0.wall }) where e.wall < room.walls.count {
                 let key = "Wall W\(e.wall + 1)"
                 drawElevation(e, image: url, room: room, units: units, name: name, names: names,
                               products: products.filter { $0.location == key }, photos: photosOf(.wall(e.wall)),
-                              page: page, pdf: pdf, pager: pager, spotPages: Set(spotIndexes))
+                              page: page, pdf: pdf, pager: pager, spotPages: Set(spotIndexes),
+                              added: added.map { ($0, addedSize($0)) })
             }
             drawList(plan, units: units, name: name, page: page, pdf: pdf, pager: pager, fronts: fronts.map { $0.0 },
-                     measured: measured)
+                     measured: measured, addedSpots: added)
             drawProducts(products, name: name, names: names, page: page, pdf: pdf, pager: pager)
             drawPhotos(plan, files: photos.map { $0.1 }, name: name, page: page, pdf: pdf, pager: pager)
         }
@@ -181,6 +183,7 @@ enum FloorPlanPDF {
         static let plan = "plan"
         static func spot(_ i: Int) -> String { "spot-\(i + 1)" }
         static func wall(_ k: Int) -> String { "wall-\(k + 1)" }
+        static func added(_ id: Int) -> String { "added-\(id)" }
     }
 
     /// What the plan page can link to: the spots and walls that have pages.
@@ -268,6 +271,25 @@ enum FloorPlanPDF {
                  color: faint)
         }
 
+        // Spots added by hand: dashed (often above another unit), named along their wall.
+        for spot in plan.added {
+            let item = spot.item
+            ctx.saveGState()
+            ctx.beginPath()
+            ctx.addLines(between: item.corners.map(pt))
+            ctx.closePath()
+            ctx.setFillColor(gold.withAlphaComponent(0.08).cgColor)
+            ctx.setStrokeColor(gold.cgColor)
+            ctx.setLineWidth(1)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            ctx.drawPath(using: .fillStroke)
+            ctx.restoreGState()
+            let a = pt(item.corners[0]), b = pt(item.corners[1])
+            let long = hypot(b.x - a.x, b.y - a.y)
+            text(long > 70 ? item.name : "Added \(spot.id)", at: pt(item.center), size: 6.5, color: gold,
+                 angle: upright(b - a))
+        }
+
         // Walls.
         for wall in plan.walls {
             line(ctx, pt(wall.a), pt(wall.b), width: 4, color: ink, cap: .square)
@@ -332,6 +354,13 @@ enum FloorPlanPDF {
                     links.pdf.setDestinationWithName(Link.wall(i), for: CGRect(x: p.x - 10, y: p.y - 10, width: 20, height: 20))
                 }
             }
+            for spot in plan.added {
+                let ps = spot.item.corners.map(pt)
+                let xs = ps.map(\.x), ys = ps.map(\.y)
+                if let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() {
+                    links.pdf.setDestinationWithName(Link.added(spot.id), for: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0).insetBy(dx: -3, dy: -3))
+                }
+            }
             for (i, item) in plan.items.enumerated() where links.spots.contains(i) {
                 let ps = item.corners.map(pt)
                 let xs = ps.map(\.x), ys = ps.map(\.y)
@@ -339,7 +368,7 @@ enum FloorPlanPDF {
                     links.pdf.setDestinationWithName(Link.spot(i), for: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0).insetBy(dx: -3, dy: -3))
                 }
             }
-            if !links.walls.isEmpty || !links.spots.isEmpty {
+            if !links.walls.isEmpty || !links.spots.isEmpty || !plan.added.isEmpty {
                 text("Tap a wall for its elevation, a spot for its front", at: CGPoint(x: page.width - margin, y: margin + 4),
                      size: 8, color: gold, anchor: .topRight)
             }
@@ -470,7 +499,7 @@ enum FloorPlanPDF {
 
     private static func drawList(_ plan: Plan, units: Units, name: String, page: CGRect,
                                  pdf: UIGraphicsPDFRendererContext, pager: Pager, fronts: [StorageFront] = [],
-                                 measured: ScanMeasurements = ScanMeasurements()) {
+                                 measured: ScanMeasurements = ScanMeasurements(), addedSpots: [AddedSpot] = []) {
         func tape(_ key: String) -> String {
             measured.confirmed[key].map { "; ✓ measured \(units.fine($0))" } ?? ""
         }
@@ -508,6 +537,12 @@ enum FloorPlanPDF {
             rows.append(("\(i + 1)", plan.names["\(i + 1) \(item.name)"].map { "\($0) (\(item.name))" } ?? item.name, "\(units.length(item.width)) wide × "
                          + "\(units.length(item.depth)) deep × \(units.length(item.height)) high"
                          + tapeDims("\(i + 1) \(item.name)") + shelvesIn(i) + seenIn(.item(i))))
+        }
+        for a in addedSpots {
+            let boards = a.boards?.count ?? 0
+            rows.append(("", a.name, "\(units.length(a.width)) wide × \(units.length(a.depth)) deep × \(units.length(a.height)) high"
+                         + (boards > 0 ? "; \(boards) shel\(boards == 1 ? "f" : "ves") found" : "; added by hand")
+                         + tapeDims(a.key)))
         }
         for (k, m) in measured.custom.enumerated() {
             rows.append(("M\(k + 1)", m.label, "measured in 3D ≈ \(units.fine(m.length))"
@@ -942,7 +977,7 @@ enum FloorPlanPDF {
     private static func drawElevation(_ e: Elevation, image url: URL, room: CapturedRoom, units: Units,
                                       name: String, names: [String: String], products: [ProductLine] = [],
                                       photos: [(Int, URL)] = [], page: CGRect, pdf: UIGraphicsPDFRendererContext,
-                                      pager: Pager, spotPages: Set<Int> = []) {
+                                      pager: Pager, spotPages: Set<Int> = [], added: [(AddedSpot, SIMD3<Float>)] = []) {
         guard let image = UIImage(contentsOfFile: url.path) else { return }
         let wall = room.walls[e.wall]
         let f = WallFrame(wall, flipped: e.flipped)
@@ -1037,6 +1072,18 @@ enum FloorPlanPDF {
             let rect = box(u0: u0, u1: u1, v0: v0, v1: v0 + o.dimensions.y)
             outline(rect, faint, shown("\(i + 1) \(Plan.label(o.category))", names), dashed: true)
             if spotPages.contains(i), rect.width > 1, rect.height > 1 { pdf.setDestinationWithName(Link.spot(i), for: rect) }
+        }
+        for (a, size) in added {
+            let c = a.frontPoint - a.normalVector * (size.z / 2)
+            let ax = a.along * (size.x / 2), az = a.normalVector * (size.z / 2)
+            let corners = [c - ax - az, c + ax - az, c + ax + az, c - ax + az].map { f.local($0) }
+            let us = corners.map { $0.u }, depths = corners.map { $0.depth }
+            guard let near = depths.min(), near < 0.4, near > -0.3,
+                  let u0 = us.min(), let u1 = us.max(), u1 > 0, u0 < f.width else { continue }
+            let v0 = a.frontPoint.y - size.y / 2 - f.bottom
+            let rect = box(u0: u0, u1: u1, v0: v0, v1: v0 + size.y)
+            outline(rect, gold, a.name, dashed: true)
+            if rect.width > 1, rect.height > 1 { pdf.setDestinationWithName(Link.added(a.id), for: rect) }
         }
 
         // Width under, height to the left.
@@ -1231,7 +1278,7 @@ private struct SpotSummary {
 
 // MARK: units
 
-private struct Units {
+struct Units {
     let imperial: Bool
 
     /// To the nearest inch, or centimetre: about what the scanner can tell.
@@ -1310,6 +1357,17 @@ private struct Units {
 /// The room seen from above, in metres, turned so the longest wall runs across the page.
 /// Page x is ARKit x and page y is ARKit z (both point the same way as on paper: no mirroring).
 private struct Plan {
+    /// A spot added by hand, at its size (as taped, else as found).
+    mutating func add(_ a: AddedSpot, size: SIMD3<Float>) {
+        let c = cos(-angle), s = sin(-angle)
+        func turn(_ p: SIMD2<Float>) -> SIMD2<Float> { SIMD2(c * p.x - s * p.y, s * p.x + c * p.y) }
+        let n = turn(SIMD2(a.normalVector.x, a.normalVector.z)), al = turn(SIMD2(a.along.x, a.along.z))
+        let mid = turn(SIMD2(a.frontPoint.x, a.frontPoint.z)) - n * (size.z / 2)
+        let hw = al * (size.x / 2), hd = n * (size.z / 2)
+        added.append((Item(corners: [mid - hw - hd, mid + hw - hd, mid + hw + hd, mid - hw + hd], center: mid,
+                           name: a.name, width: size.x, depth: size.z, height: size.y), a.id))
+    }
+
     struct Wall { var a, b, out: SIMD2<Float>; var length, height: Float; var interior = false }
     struct Opening { var a, b, out: SIMD2<Float>; var width, height, sill: Float }
     struct Item { var corners: [SIMD2<Float>]; var center: SIMD2<Float>; var name: String
@@ -1322,6 +1380,9 @@ private struct Plan {
     var windows: [Opening] = []
     var openings: [Opening] = []
     var items: [Item] = []
+    /// Spots added by hand (RoomPlan missed them), drawn dashed: they often stand above another unit
+    /// (a closet's high shelf over its rail).
+    var added: [(item: Item, id: Int)] = []
     var floors: [[SIMD2<Float>]] = []
     var pins: [Pin] = []
     var names: [String: String] = [:]  // spot label ("3 Storage", "Wall W2") -> the organizer's name for it

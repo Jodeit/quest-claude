@@ -21,6 +21,15 @@ final class RenderScan: XCTestCase {
         try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
 
         let room = try JSONDecoder().decode(CapturedRoom.self, from: library.json(for: scan))
+        // PDF=1: the plan PDF as the app draws it, into OUT_DIR/plan.pdf.
+        if env["PDF"] == "1" {
+            try FloorPlanPDF.write(room, name: scan.name, date: scan.date, photos: library.photos(for: scan),
+                                   elevations: library.elevations(for: scan), products: library.products(for: scan),
+                                   names: library.names(for: scan), fronts: library.storageFronts(for: scan),
+                                   measured: library.measurements(for: scan), added: library.addedSpots(for: scan),
+                                   to: outURL.appendingPathComponent("plan.pdf"))
+            return
+        }
         let part = Dollhouse.Part(room: room, elevations: library.elevations(for: scan),
                                   photos: library.photos(for: scan).map { $0.0 },
                                   names: library.names(for: scan), floor: library.floorImage(for: scan),

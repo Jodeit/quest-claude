@@ -93,6 +93,11 @@ final class DetailOverlay: UIView {
     private let dots = CAShapeLayer()
     private let band = CAShapeLayer()
     private var link: CADisplayLink?
+    /// Sizes on the overlay, in feet and inches (or centimetres): each traced edge, the one to the
+    /// crosshair, and the unit being detailed's width and height.
+    private var labels: [UILabel] = []
+    private var labelsUsed = 0
+    private let units = Units(imperial: ScanMeasurements.imperial)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -140,7 +145,36 @@ final class DetailOverlay: UIView {
         clear()
     }
 
+    private func label(_ text: String, at p: CGPoint) {
+        if labelsUsed == labels.count {
+            let l = UILabel()
+            l.font = .monospacedDigitSystemFont(ofSize: 14, weight: .bold)
+            l.textColor = .white
+            l.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+            l.textAlignment = .center
+            l.layer.cornerRadius = 6
+            l.layer.masksToBounds = true
+            addSubview(l)
+            labels.append(l)
+        }
+        let l = labels[labelsUsed]
+        labelsUsed += 1
+        l.text = text
+        let size = l.intrinsicContentSize
+        l.bounds = CGRect(x: 0, y: 0, width: size.width + 10, height: size.height + 4)
+        l.center = p
+        l.isHidden = false
+    }
+
+    /// Hides the labels this frame didn't use.
+    private func endLabels() {
+        for l in labels[labelsUsed...] { l.isHidden = true }
+        labelsUsed = 0
+    }
+
     private func clear() {
+        labelsUsed = 0
+        endLabels()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for l in [outline, arrow, traced, band, dots] { l.path = nil }
@@ -160,6 +194,17 @@ final class DetailOverlay: UIView {
             CGPoint(x: CGFloat((c.x / c.w + 1) / 2 * w), y: CGFloat((1 - c.y / c.w) / 2 * h))
         }
         drawTrace({ c in c.w > 0.05 ? screen(c) : nil }, clip: clip)
+        // Each traced edge's length at its middle, and the one the next point would make.
+        func sizeLabel(_ a: SIMD3<Float>, _ b: SIMD3<Float>, lift: CGFloat = 0) {
+            let c = clip((a + b) / 2)
+            guard c.w > 0.05, simd_distance(a, b) > 0.05 else { return }
+            let p = screen(c)
+            guard p.x > 0, p.y > 0, p.x < CGFloat(w), p.y < CGFloat(h) else { return }
+            label(units.ftIn(simd_distance(a, b)), at: CGPoint(x: p.x, y: p.y - 18 - lift))
+        }
+        for (a, b) in zip(trace, trace.dropFirst()) { sizeLabel(a, b) }
+        if let last = trace.last, let a = aim { sizeLabel(last, a) }
+        defer { endLabels() }
         guard let t = target else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -184,6 +229,10 @@ final class DetailOverlay: UIView {
             p.addLines(between: corners.map(screen))
             p.closeSubpath()
             outline.path = p
+            // Its width under its bottom edge, its height by its right edge.
+            let s = corners.map(screen)
+            label(units.ftIn(t.width), at: CGPoint(x: (s[0].x + s[1].x) / 2, y: (s[0].y + s[1].y) / 2 + 18))
+            label(units.ftIn(t.height), at: CGPoint(x: (s[1].x + s[2].x) / 2 + 30, y: (s[1].y + s[2].y) / 2))
         } else {
             outline.path = nil
         }

@@ -153,8 +153,13 @@ enum Coverage {
         var hint: String?
         if !walls.isEmpty {
             let outline = Outline.check(room)
-            hint = outline.closed ? "That's the whole room. Tap Done, then detail the spots where product goes."
-                : "Keep walking round the edge of the room to find the rest of its walls."
+            // Said plainly when walls' photos have gaps: "That's the whole room" with three walls weak had the
+            // person think the scan had all it needed, and the report's elevations came out half gray.
+            let thin = weak.count
+            hint = !outline.closed ? "Keep walking round the edge of the room to find the rest of its walls."
+                : thin == 0 ? "That's the whole room. Tap Done, then detail the spots where product goes."
+                : "All its walls are found, but \(thin == 1 ? "one has" : "\(thin) have") gaps in the photos (red or orange on the map, "
+                  + "gray in the report). Sweep \(thin == 1 ? "it" : "them") for wall photos, or tap Done."
         }
         return CoverageSnapshot(walls: walls, gaps: gaps, camera: flatCam, heading: heading, overall: overall, hint: hint,
                                 weakWalls: weak.count, floorNear: floor.fraction, target: nil)
