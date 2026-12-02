@@ -265,13 +265,15 @@ final class ScanSession: ObservableObject, Identifiable {
 
     func finishMeshPass(spotPreviews: Bool = true) {
         guard meshPassRunning, case let .done(saved) = phase else { return }
-        let mesh = controller.finishMeshPass()
+        let harvested = controller.finishMeshPass()
         meshPassRunning = false
         recorder?.event("phase", ["phase": "photo-real pass finished"])
-        guard let mesh else {
+        guard let roundMesh = harvested else {
             serverStatus = "No mesh came through; the room is saved as it was."
             return
         }
+        var mesh = roundMesh
+        if controller.freshRound, let before = library.mesh(for: saved) { mesh = before.merged(with: roundMesh) }
         let known = Set(library.keyframes(for: saved).map { $0.0.file })
         let frames = controller.keyframes.filter { $0.0.file.hasPrefix("M") && !known.contains($0.0.file) }
         library.addMesh(mesh, frames: frames, fit: !controller.exactAlignment, to: saved)
@@ -483,6 +485,27 @@ final class ScanSession: ObservableObject, Identifiable {
         // The report is redrawn with the new name when it's next opened.
         try? FileManager.default.removeItem(at: library.planURL(saved))
         recorder?.event("rename", ["from": "Added \(id)", "to": n])
+        checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
+    }
+
+    /// Takes out a spot added by hand (one traced in the wrong place), with its front and shelves.
+    func removeAddedSpot(_ id: Int) {
+        guard case let .done(saved) = phase else { return }
+        var spots = library.addedSpots(for: saved)
+        guard let i = spots.firstIndex(where: { $0.id == id }) else { return }
+        let object = spots[i].object
+        spots.remove(at: i)
+        library.saveAddedSpots(spots, for: saved)
+        let dir = library.elevationsFolder(saved)
+        let fronts = WallElevations.loadStorageFronts(from: dir)
+        if fronts.contains(where: { $0.0.object == object }),
+           let data = try? JSONEncoder().encode(fronts.map { $0.0 }.filter { $0.object != object }) {
+            try? data.write(to: dir.appendingPathComponent("storage.json"))
+        }
+        detailed.remove(object)
+        try? FileManager.default.removeItem(at: library.planURL(saved))
+        recorder?.event("remove spot", ["id": id])
+        controller.sizeSpots = spots
         checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
     }
 

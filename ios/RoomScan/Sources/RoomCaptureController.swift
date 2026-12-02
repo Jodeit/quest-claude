@@ -486,12 +486,14 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             fitsLeft = 0
             fitChecked = false
             exactAlignment = true
+            freshRound = false
             onAligned?("shared", 0, 0)
-        } else if meshPaused, let config = arSession.configuration {
+        } else if meshPaused, worldMap == nil, let config = arSession.configuration {
             // The last round's session, paused: the same configuration again keeps its origin and the
             // mesh built so far (turning meshing off between rounds threw the mesh away, so each round
             // started bare: "didn't seem to show the mesh", and every switch re-measured the room's place).
             meshPaused = false
+            freshRound = false
             meshJump = sessionToRoom
             arSession.run(config)
         } else if let saved = worldMap,
@@ -499,10 +501,17 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             // The switch relocalized against the room's own world map (saved when the room was done): ARKit
             // then puts the session back in the map's coordinates, which the room's are a known jump from.
             // Measuring the switch instead (the phone's pose, a marker) was off by up to 27 degrees.
+            // Also a later round after a pause: resuming the paused session put its rounds up to 1.4 m and
+            // 50 cm off (a shelf traced on the right wall came out outside the room: "kind of a mess again
+            // with the added shelf on the right"); ARKit didn't find its place again, it just carried on.
             let config = ARWorldTrackingConfiguration()
             config.sceneReconstruction = .mesh
+            for depth in [ARConfiguration.FrameSemantics.sceneDepth, .smoothedSceneDepth]
+            where ARWorldTrackingConfiguration.supportsFrameSemantics(depth) { config.frameSemantics.insert(depth) }
             config.initialWorldMap = map
             relocalizeTo = saved.toRoom
+            freshRound = true
+            meshPaused = false
             exactAlignment = true
             switchTime = ProcessInfo.processInfo.systemUptime
             switchMarker = nil
@@ -516,6 +525,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             config.sceneReconstruction = .mesh
             relocalizeTo = nil
             exactAlignment = false
+            freshRound = false
             preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
             // A marker left where the phone is: ARKit keeps anchors where they are in the room, so where it
             // has the marker after the switch gives the switch's move exactly. (From the phone's pose either
@@ -576,16 +586,30 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         onStop?(nil)
         pruneMeshFrames()
         // Paused, not left meshing: running, it kept the GPU busy behind the saved screen and the 3D view
-        // ("the 3d view is still super choppy"). The next round resumes it as it was, mesh and all; a next
-        // room's scan starts RoomPlan on it, which picks up from the same place.
-        arSession.pause()
+        // ("the 3d view is still super choppy"). The next round relocalizes on the world map taken here
+        // (all this round has seen, in the room's coordinates through the jump), so the pause can't move
+        // it; a next room's scan starts RoomPlan on the session, which picks up from the same place.
         meshPaused = true
+        if let jump = meshJump {
+            arSession.getCurrentWorldMap { [weak self] map, _ in
+                let data = map.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let data { self.worldMap = (data, jump) }
+                    if self.meshPaused { self.arSession.pause() }
+                }
+            }
+        } else {
+            arSession.pause()
+        }
         syncSizes()
         return mesh
     }
 
     /// The photo-real pass's session is paused between rounds (see finishMeshPass).
     private var meshPaused = false
+    /// This round relocalized afresh on the world map: its mesh is only what it saw, to lay over the saved one.
+    private(set) var freshRound = false
     private var switchMarker: (id: UUID, room: simd_float4x4)?
     /// After a switch onto the room's world map: the jump to take once ARKit has relocalized.
     private var relocalizeTo: simd_float4x4?

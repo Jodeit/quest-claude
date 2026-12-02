@@ -13,6 +13,24 @@ struct LiDARMesh {
 
     var triangleCount: Int { faces.count / 3 }
 
+    /// This mesh with `newer` laid over it: where `newer` has surface (10 cm cells), its triangles replace
+    /// this one's, so a round relocalized afresh adds to the earlier rounds' mesh without doubling it.
+    func merged(with newer: LiDARMesh) -> LiDARMesh {
+        func cell(_ p: SIMD3<Float>) -> SIMD3<Int32> { SIMD3(Int32((p.x / 0.1).rounded(.down)), Int32((p.y / 0.1).rounded(.down)), Int32((p.z / 0.1).rounded(.down))) }
+        let covered = Set(newer.positions.map(cell))
+        var out = newer
+        var remap = [Int32](repeating: -1, count: positions.count)
+        for t in 0..<triangleCount {
+            let i = (Int(faces[t * 3]), Int(faces[t * 3 + 1]), Int(faces[t * 3 + 2]))
+            guard !covered.contains(cell((positions[i.0] + positions[i.1] + positions[i.2]) / 3)) else { continue }
+            for v in [i.0, i.1, i.2] {
+                if remap[v] < 0 { remap[v] = Int32(out.positions.count); out.positions.append(positions[v]) }
+                out.faces.append(UInt32(remap[v]))
+            }
+        }
+        return out
+    }
+
     /// Every mesh anchor the session has, joined into one mesh in world coordinates.
     static func harvest(_ session: ARSession) -> LiDARMesh? {
         harvest(anchors: meshAnchors(session))

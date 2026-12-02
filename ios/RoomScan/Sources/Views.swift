@@ -490,6 +490,10 @@ struct ScanScreen: View {
                     spotName = spot.name
                     session.nameSpot = spot
                 }
+                Button("Remove spot", role: .destructive) {
+                    session.recorder?.event("tap", ["button": "Remove spot", "unit": unit.target.label])
+                    session.removeAddedSpot(spot.id)
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
