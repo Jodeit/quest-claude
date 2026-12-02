@@ -436,6 +436,9 @@ struct ScanScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(item: $viewing3D) { scan in DollhouseView(scans: [scan]) }
+        .onChange(of: viewing3D == nil) { _, closed in
+            if closed { session.controller.resumeCamera() } else { session.controller.pauseCamera() }
+        }
         .alert("Rename spot", isPresented: Binding(get: { session.nameSpot != nil }, set: { if !$0 { session.nameSpot = nil } })) {
             TextField("Shoe shelf", text: $spotName)
             Button("Save") {

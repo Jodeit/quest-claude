@@ -306,7 +306,41 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         stops.endStop()
         onStop?(nil)
         pruneMeshFrames()
+        stopMeshing()
         return mesh
+    }
+
+    /// The camera keeps tracking after the photo-real pass (for the next room, or a detail round), but
+    /// ARKit's meshing is turned off: left running, it kept the GPU busy behind the saved screen and
+    /// the 3D view ("the 3d view is still super choppy"). Should the switch move ARKit's coordinates,
+    /// the room's alignment follows: the pose just before and just after it are the same place.
+    private func stopMeshing() {
+        let pre = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
+        let since = ProcessInfo.processInfo.systemUptime
+        arSession.run(ARWorldTrackingConfiguration())
+        guard let pre else { return }
+        Task { @MainActor [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard let self, !self.meshPass, !self.running else { return }
+                if let frame = self.arSession.currentFrame, frame.timestamp > since + 0.05 {
+                    self.sessionToRoom = LiDARMesh.yawTranslation(pre * frame.camera.transform.inverse)
+                    return
+                }
+            }
+        }
+    }
+
+    /// The camera off while the full-screen 3D view is up (it competed with it for the phone), and
+    /// back on, with the same settings, when it closes.
+    func pauseCamera() {
+        guard !running, !meshPass else { return }
+        arSession.pause()
+    }
+
+    func resumeCamera() {
+        guard !running, !meshPass, let config = arSession.configuration else { return }
+        arSession.run(config)
     }
 
     /// Over budget: keep the sharpest frame per stop and 15-degree heading (frames taken while

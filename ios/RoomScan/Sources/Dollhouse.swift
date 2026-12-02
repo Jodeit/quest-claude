@@ -700,7 +700,7 @@ struct SceneViewer: UIViewRepresentable {
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.target = SCNVector3(model.center.x, model.center.y, model.center.z)
         view.autoenablesDefaultLighting = true
-        view.antialiasingMode = .multisampling2X  // 4X cost frames for little on a phone's screen
+        view.antialiasingMode = .multisampling4X  // smooth edges (2X looked jagged)
         view.preferredFramesPerSecond = 60
         view.backgroundColor = .systemGroupedBackground
         let c = context.coordinator

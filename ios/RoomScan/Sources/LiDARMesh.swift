@@ -329,8 +329,9 @@ struct LiDARMesh {
             }
         }
 
-        let choice = Self.frameChoices(positions: positions, cams: cams, weight: weight, centre: centre, normal: normal, keep: keep,
+        var choice = Self.frameChoices(positions: positions, cams: cams, weight: weight, centre: centre, normal: normal, keep: keep,
                                        faces: faces)
+        Self.tidy(choice: &choice, keep: &keep, faces: faces)
 
         // Two nodes' worth of geometry: three vertices per triangle (vertices sit in different
         // frames' textures), wound to face the camera that painted them.
@@ -367,6 +368,7 @@ struct LiDARMesh {
                 if k >= 0 {
                     if images[k] == nil { images[k] = Dollhouse.displayImage(frames[k].1, maxSide: 960) }
                     m.diffuse.contents = images[k] ?? UIColor(white: 0.82, alpha: 1)
+                    m.diffuse.mipFilter = .linear  // the whole room in view: smaller copies, smoother
                 } else {
                     m.diffuse.contents = UIColor(white: 0.82, alpha: 1)
                 }
@@ -451,6 +453,49 @@ struct LiDARMesh {
             choice = next
         }
         return choice
+    }
+
+    /// Each triangle's neighbours across its edges.
+    static func edgeNeighbours(_ faces: [UInt32], tri: Int) -> [[Int]] {
+        var neighbours = [[Int]](repeating: [], count: tri)
+        var firstByEdge = [UInt64: Int]()
+        for t in 0..<tri {
+            for (a, b) in [(faces[t * 3], faces[t * 3 + 1]), (faces[t * 3 + 1], faces[t * 3 + 2]), (faces[t * 3 + 2], faces[t * 3])] {
+                let key = UInt64(Swift.min(a, b)) << 32 | UInt64(Swift.max(a, b))
+                if let other = firstByEdge[key] { neighbours[t].append(other); neighbours[other].append(t) } else { firstByEdge[key] = t }
+            }
+        }
+        return neighbours
+    }
+
+    /// Cleans up what made the model look rough ("lots of jagged edges"): the ragged fringe where the
+    /// LiDAR's mesh runs out (triangles hanging on by one edge), loose bits floating in the air, and
+    /// light grey specks where a triangle had no photo of its own (it takes a neighbour's).
+    static func tidy(choice: inout [Int], keep: inout [Bool], faces: [UInt32]) {
+        let tri = choice.count
+        guard faces.count == tri * 3 else { return }
+        let nb = edgeNeighbours(faces, tri: tri)
+        for _ in 0..<2 {
+            let drop = (0..<tri).filter { t in keep[t] && nb[t].filter { keep[$0] }.count <= 1 }
+            for t in drop { keep[t] = false }
+        }
+        var seen = [Bool](repeating: false, count: tri)
+        for s in 0..<tri where keep[s] && !seen[s] {
+            var stack = [s], members: [Int] = []
+            seen[s] = true
+            while let t = stack.popLast() {
+                members.append(t)
+                for n in nb[t] where keep[n] && !seen[n] { seen[n] = true; stack.append(n) }
+            }
+            if members.count < 60 { for t in members { keep[t] = false } }
+        }
+        for _ in 0..<8 {
+            var changed = false
+            for t in 0..<tri where keep[t] && choice[t] < 0 {
+                if let n = nb[t].first(where: { choice[$0] >= 0 }) { choice[t] = choice[n]; changed = true }
+            }
+            if !changed { break }
+        }
     }
 
     /// A frame's depth buffer from the mesh's vertices, a quarter of the frame's size.
