@@ -148,6 +148,9 @@ final class ScanSession: ObservableObject, Identifiable {
         controller.onDetail = { [weak self] step, text in
             Task { @MainActor in self?.detailStep(step, text) }
         }
+        controller.onSpotPlaced = { [weak self] front, normal in
+            Task { @MainActor in self?.spotPlaced(front: front, normal: normal) }
+        }
         controller.onShutter = { [weak self] in
             Task { @MainActor in _ = await self?.takePhoto() }
         }
@@ -201,6 +204,8 @@ final class ScanSession: ObservableObject, Identifiable {
         coverage = nil
         outline = nil
         detailed = []
+        addOnly = false
+        lastAdded = nil
         counts = Counts()
         serverScanID = nil
         latest = nil
@@ -292,15 +297,90 @@ final class ScanSession: ObservableObject, Identifiable {
     }
 
     private func detailStep(_ step: DetailGuide.Step, _ text: String) {
-        guard detailing, let unit = detailCurrent else { return }
+        guard detailing else { return }
+        if addingSpot {  // placing a spot: its own instructions until it's placed
+            if text != detailText { detailText = text }
+            return
+        }
+        guard let unit = detailCurrent else { return }
         if text != detailText { detailText = text }
         guard step == .done, !detailed.contains(unit.object) else { return }
         detailed.insert(unit.object)
         recorder?.event("detail done", ["unit": unit.target.label])
         Task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)  // let "done" show a moment
-            if detailing, detailCurrent?.object == unit.object { nextDetail() }
+            guard detailing, detailCurrent?.object == unit.object else { return }
+            // Came here only to add a spot: done once it is; otherwise on round the units.
+            if addOnly { finishDetailing() } else { nextDetail() }
         }
+    }
+
+    // MARK: adding spots RoomPlan missed
+
+    /// Placing a spot: the camera is up, waiting for the person to hold still in front of it.
+    @Published private(set) var addingSpot = false
+    /// The spot just added, to be named once detailing ends.
+    @Published var nameSpot: AddedSpot?
+    private var addOnly = false
+    private var lastAdded: AddedSpot?
+
+    /// From the saved screen (the camera comes up just for this) or during a round of detailing.
+    func startAddingSpot() {
+        if !detailing {
+            guard case .done = phase, !meshPassRunning else { return }
+            detailQueue = checklist
+            guard controller.startMeshPass() else {
+                serverStatus = "This device can't build a LiDAR mesh."
+                return
+            }
+            meshPassRunning = true
+            detailing = true
+            addOnly = true
+            previews = []
+            coverage = nil
+            serverStatus = ""
+            recorder?.event("phase", ["phase": "detailing"])
+        }
+        addingSpot = true
+        detailCurrent = nil
+        controller.detailTarget = nil
+        controller.placingSpot = true
+        detailText = "Stand about a metre in front of the spot, facing it, and hold still."
+        recorder?.event("add spot", [:])
+    }
+
+    private func spotPlaced(front: SIMD3<Float>, normal: SIMD3<Float>) {
+        guard addingSpot, case let .done(saved) = phase else { return }
+        var spots = library.addedSpots(for: saved)
+        let id = (spots.map(\.id).max() ?? 0) + 1
+        let place = UnitNames.place(of: front, entry: planEntry)
+        let spot = AddedSpot(id: id, name: "Added spot" + (place.map { ", \($0)" } ?? ""),
+                             front: [front.x, front.y, front.z], normal: [normal.x, normal.y, normal.z])
+        spots.append(spot)
+        library.saveAddedSpots(spots, for: saved)
+        recorder?.event("spot added", ["id": id, "front": [front.x, front.y, front.z].map { ($0 * 100).rounded() / 100 }])
+        addingSpot = false
+        lastAdded = spot
+        checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
+        // Straight on to its tilt: the person is already in front of it, holding still.
+        guard let unit = checklist.first(where: { $0.object == spot.object }) else { return }
+        detailQueue.append(unit)
+        controller.detailHolding = true
+        detail(at: detailQueue.count - 1)
+    }
+
+    func renameAddedSpot(_ id: Int, to name: String) {
+        guard case let .done(saved) = phase else { return }
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        var spots = library.addedSpots(for: saved)
+        guard let i = spots.firstIndex(where: { $0.id == id }) else { return }
+        spots[i].name = n
+        library.saveAddedSpots(spots, for: saved)
+        // The report is redrawn with the new name when it's next opened.
+        try? FileManager.default.removeItem(at: library.planURL(saved))
+        recorder?.event("rename", ["from": "Added \(id)", "to": n])
+        checklist = buildChecklist(library.scans.first { $0.id == saved.id } ?? saved)
     }
 
     /// On to the next unit not detailed yet, or the end of the round.
@@ -316,6 +396,15 @@ final class ScanSession: ObservableObject, Identifiable {
     }
 
     func skipDetail() {
+        if addingSpot {
+            // Not adding one after all: back to the round, or out if this was all it was for.
+            addingSpot = false
+            controller.placingSpot = false
+            recorder?.event("add spot cancelled", [:])
+            if addOnly { finishDetailing(); return }
+            if let i = detailQueue.firstIndex(where: { !detailed.contains($0.object) }) { detail(at: i) } else { finishDetailing() }
+            return
+        }
         if let u = detailCurrent { recorder?.event("detail skipped", ["unit": u.target.label]) }
         nextDetail()
     }
@@ -327,7 +416,15 @@ final class ScanSession: ObservableObject, Identifiable {
         detailing = false
         detailCurrent = nil
         detailText = nil
+        addingSpot = false
+        addOnly = false
+        controller.placingSpot = false
         finishMeshPass()
+        // A spot was added: ask what it is ("Shoe shelf"), now the camera's down.
+        if let spot = lastAdded {
+            lastAdded = nil
+            nameSpot = spot
+        }
         let n = detailed.count
         serverStatus = n == 0 ? "" : "Detailed \(n) spot\(n == 1 ? "" : "s"). Tape anything that needs exact sizes."
         guard let data = try? library.json(for: saved), let room = try? JSONDecoder().decode(CapturedRoom.self, from: data)
@@ -414,6 +511,17 @@ final class ScanSession: ObservableObject, Identifiable {
             out.append(UnitCheck(object: index, label: label, hasPhoto: covered,
                                  unconfirmedShelves: unsure, key: key, front: target, normal: normal,
                                  along: along, width: w, height: h, spoken: spoken, footprint: footprint))
+        }
+        // Spots added by hand, after the ones RoomPlan found.
+        for a in library.addedSpots(for: saved) {
+            let f = fronts.first { $0.object == a.object }
+            let unsure = f.map { $0.confirmed.map { sure in sure.filter { !$0 }.count } ?? $0.shelves.count } ?? 0
+            let c = a.center, ax = a.along * (a.width / 2), az = a.normalVector * (a.depth / 2)
+            let spoken = a.name.lowercased().hasPrefix("the ") ? a.name : "the " + a.name.prefix(1).lowercased() + a.name.dropFirst()
+            out.append(UnitCheck(object: a.object, label: a.name, hasPhoto: false, unconfirmedShelves: unsure, key: a.key,
+                                 front: a.frontPoint, normal: a.normalVector, along: a.along, width: a.width,
+                                 height: a.height, spoken: spoken,
+                                 footprint: [c - ax - az, c + ax - az, c + ax + az, c - ax + az].map { SIMD2($0.x, $0.z) }))
         }
         // Two the same ("Tall shelving, left wall" twice): told apart by width.
         let counts = Dictionary(grouping: out.indices, by: { out[$0].label })

@@ -127,7 +127,8 @@ enum WallElevations {
     /// Makes elevations/<W#>.jpg and elevations.json in `dir` (replacing what was there) and
     /// returns what it made. Slow-ish (a second or so a wall): call it off the main thread.
     static func render(_ room: CapturedRoom, frames: [(Keyframe, URL)], to dir: URL,
-                       progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) -> [Elevation] {
+                       progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil,
+                       added: [AddedSpot] = []) -> [Elevation] {
         guard !frames.isEmpty else { return [] }
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -150,7 +151,7 @@ enum WallElevations {
         if let data = try? JSONEncoder().encode(made) {
             try? data.write(to: dir.appendingPathComponent("elevations.json"))
         }
-        renderStorageFronts(room, views: views, occluders: occluders, to: dir)
+        renderStorageFronts(room, views: views, occluders: occluders, to: dir, added: added)
         autoreleasepool {
             if let floor = renderFloor(room, occluders: occluders, views: views, to: dir),
                let data = try? JSONEncoder().encode(floor) {

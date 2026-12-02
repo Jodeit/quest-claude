@@ -15,6 +15,30 @@ struct DetailTarget: Equatable {
     var height: Float = 0
 }
 
+/// A spot RoomPlan missed, added by standing in front of it ("Didn't catch the shelf on the right", a
+/// feedback note). Kept with the scan in spots.json, in the room's coordinates, and treated like a
+/// unit from then on: in the spots list and map, detailed, taped, with its own page in the report.
+/// Its size is a placeholder until it's taped: the LiDAR finds where its front is, not its edges.
+struct AddedSpot: Codable, Identifiable, Hashable {
+    var id: Int                  // 1, 2, … within the scan
+    var name: String
+    var front: [Float]           // x, y, z: the middle of its front, where the camera's centre met it
+    var normal: [Float]          // x, y, z: out of its front, level
+    var width: Float = 0.9
+    var height: Float = 1.0
+    var depth: Float = 0.4
+
+    /// Its stand-in for an index into the room's objects, past any RoomPlan will have.
+    static let objectBase = 1000
+    var object: Int { Self.objectBase + id }
+    /// What its measurements and products are filed under.
+    var key: String { "Added \(id)" }
+    var frontPoint: SIMD3<Float> { SIMD3(front[0], front[1], front[2]) }
+    var normalVector: SIMD3<Float> { SIMD3(normal[0], normal[1], normal[2]) }
+    var along: SIMD3<Float> { simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normalVector)) }
+    var center: SIMD3<Float> { frontPoint - normalVector * (depth / 2) }
+}
+
 /// Names a unit by what it looks like and where it stands, for someone who has just walked round a
 /// stranger's room: "Tall shelving, left wall". "1 Storage" meant nothing on site. Where is told
 /// from the way in: the pose the scan started at (the person usually starts at the door).
@@ -174,7 +198,12 @@ struct DetailGuide {
     private var tiltSince: TimeInterval = 0
     private var pitchLow: Float = .infinity, pitchHigh: Float = -.infinity
 
-    init(target: DetailTarget) { self.target = target }
+    /// `holding`: the person is already in front of it, holding still (a spot just added): straight to the tilt.
+    init(target: DetailTarget, holding: Bool = false) {
+        self.target = target
+        held = holding
+        tiltSince = -1
+    }
 
     /// Distances in metres: a front photo from closer than half a metre cuts the unit off; from beyond
     /// about two, its shelves are a few pixels high.
@@ -189,6 +218,7 @@ struct DetailGuide {
         let yaw = atan2(flat.x, flat.y)
 
         if held {
+            if tiltSince < 0 { tiltSince = time; pitchLow = pitch; pitchHigh = pitch }
             pitchLow = Swift.min(pitchLow, pitch)
             pitchHigh = Swift.max(pitchHigh, pitch)
             // About 23° of tilt in all, or five seconds. (35° and eight seconds: in a feedback session
@@ -252,7 +282,7 @@ struct DetailGuide {
         return cross > 0 ? "to your right" : "to your left"
     }
 
-    private static func wrap(_ a: Float) -> Float {
+    static func wrap(_ a: Float) -> Float {
         var a = a
         while a > .pi { a -= 2 * .pi }
         while a < -.pi { a += 2 * .pi }

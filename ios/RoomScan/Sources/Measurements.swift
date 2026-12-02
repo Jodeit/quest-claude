@@ -182,6 +182,18 @@ struct MeasurementsView: View {
             }
             out.append((FloorPlanPDF.shown(spot, names), rows))
         }
+        // Spots added by hand: their sizes are placeholders, so the tape matters most here.
+        for a in library.addedSpots(for: scan) where only == nil || only == a.object {
+            var rows = [Row(id: "\(a.key)|width", label: "Width", estimate: a.width),
+                        Row(id: "\(a.key)|depth", label: "Depth", estimate: a.depth),
+                        Row(id: "\(a.key)|height", label: "Height", estimate: a.height)]
+            if let f = fronts.first(where: { $0.object == a.object }), f.openings.count > 1 {
+                for (k, h) in f.openings(thickness: saved.confirmed["\(a.key)|shelf thickness"]).reversed().enumerated() {
+                    rows.append(Row(id: "\(a.key)|opening \(k + 1)", label: "Shelf opening \(k + 1)\(k == 0 ? " (top)" : "")", estimate: h))
+                }
+            }
+            out.append((a.name, rows))
+        }
         sections = out
         for (k, v) in saved.confirmed { typed[k] = v < 0.05 ? FloorPlanPDF.arch(v) : FloorPlanPDF.fine(v) }
         custom = saved.custom

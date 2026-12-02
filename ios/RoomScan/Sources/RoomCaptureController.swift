@@ -80,13 +80,47 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     var detailTarget: DetailTarget? {
         didSet {
             guard detailTarget != oldValue else { return }
-            detailGuide = detailTarget.map { DetailGuide(target: $0) }
+            detailGuide = detailTarget.map { DetailGuide(target: $0, holding: detailHolding) }
+            detailHolding = false
             detailOverlay.target = detailTarget
             if detailTarget == nil { detailOverlay.stop() } else { detailOverlay.start() }
         }
     }
     /// The target outlined in the camera view, or an arrow toward it.
     private let detailOverlay = DetailOverlay()
+    /// Adding a spot RoomPlan missed: once the person holds still facing it, where the middle of the
+    /// screen meets it (the LiDAR's raycast) becomes its front, in room coordinates, with its out-facing
+    /// direction (toward the person, level).
+    var placingSpot = false { didSet { placeAnchor = nil } }
+    /// The next detail target starts at its tilt (set just before a spot added here becomes the target).
+    var detailHolding = false
+    var onSpotPlaced: ((_ front: SIMD3<Float>, _ normal: SIMD3<Float>) -> Void)?
+    private var placeAnchor: (position: SIMD3<Float>, yaw: Float, since: TimeInterval)?
+
+    private func placeStep(_ frame: ARFrame, jump: simd_float4x4) {
+        let pose = jump * frame.camera.transform
+        let cam = simd_make_float3(pose.columns.3), look = -simd_make_float3(pose.columns.2)
+        var flat = SIMD2(look.x, look.z)
+        flat = simd_length(flat) > 1e-4 ? simd_normalize(flat) : SIMD2(0, -1)
+        let yaw = atan2(flat.x, flat.y)
+        guard let a = placeAnchor, simd_distance(a.position, cam) < 0.12, abs(DetailGuide.wrap(yaw - a.yaw)) < 0.25 else {
+            placeAnchor = (cam, yaw, frame.timestamp)
+            onDetail?(.hold, "Stand about a metre in front of the spot, facing it, and hold still.")
+            return
+        }
+        guard frame.timestamp - a.since >= 1 else {
+            onDetail?(.hold, "Hold still…")
+            return
+        }
+        var front = cam + simd_normalize(look) * 1.0  // if the LiDAR finds nothing: a metre ahead
+        let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
+        if let hit = arSession.raycast(query).first {
+            let p = simd_make_float3(jump * hit.worldTransform.columns.3)
+            if simd_distance(p, cam) > 0.3, simd_distance(p, cam) < 3.5 { front = p }
+        }
+        placingSpot = false
+        onSpotPlaced?(front, SIMD3(-flat.x, 0, -flat.y))
+    }
     private var detailGuide: DetailGuide?
     var onDetail: ((DetailGuide.Step, String) -> Void)?
     /// The photo-real pass: ARKit's own mesh reconstruction after RoomPlan, in the same session.
@@ -235,6 +269,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func finishMeshPass() -> LiDARMesh? {
         guard meshPass else { return nil }
         detailTarget = nil
+        placingSpot = false
         var mesh = LiDARMesh.harvest(arSession)
         if let jump = meshJump {
             mesh?.apply(jump)
@@ -383,13 +418,14 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         }
         blurrySkipTimes.removeAll { Date().timeIntervalSince($0) > 4 }
         var stopHint: String? = nil
-        let detailing = meshPass && detailGuide != nil
+        let detailing = meshPass && (detailGuide != nil || placingSpot)
         if meshPass {
             // In room coordinates, so a spot revisited in a later pass keeps its stop id.
             if detailing { detailOverlay.roomToSession = meshJump?.inverse }
             if case .normal = frame.camera.trackingState, let jump = meshJump {
                 let pose = jump * frame.camera.transform
                 stops.update(pose: pose, time: frame.timestamp)
+                if placingSpot { placeStep(frame, jump: jump) }
                 if var guide = detailGuide {
                     let step = guide.update(pose: pose, time: frame.timestamp)
                     detailGuide = guide

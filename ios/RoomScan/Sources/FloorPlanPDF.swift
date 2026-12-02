@@ -13,9 +13,10 @@ enum FloorPlanPDF {
                       elevations: [(Elevation, URL)] = [], products: [ProductLine] = [],
                       names: [String: String] = [:], fronts: [(StorageFront, URL)] = [],
                       measured: ScanMeasurements = ScanMeasurements(), prices: [String: Double]? = nil,
-                      to url: URL) throws {
+                      added: [AddedSpot] = [], to url: URL) throws {
         try render(room, name: name, date: date, photos: photos, elevations: elevations, products: products,
-                   names: names, fronts: fronts, measured: measured, prices: prices).write(to: url, options: .atomic)
+                   names: names, fronts: fronts, measured: measured, prices: prices, added: added)
+            .write(to: url, options: .atomic)
     }
 
     /// To the nearest half inch (or centimetre), as estimates and tape measurements are shown.
@@ -44,7 +45,8 @@ enum FloorPlanPDF {
     static func render(_ room: CapturedRoom, name: String, date: Date, photos: [(ScanPhoto, URL)] = [],
                        elevations: [(Elevation, URL)] = [], products productsIn: [ProductLine] = [],
                        names: [String: String] = [:], fronts: [(StorageFront, URL)] = [],
-                       measured: ScanMeasurements = ScanMeasurements(), prices: [String: Double]? = nil) -> Data {
+                       measured: ScanMeasurements = ScanMeasurements(), prices: [String: Double]? = nil,
+                       added: [AddedSpot] = []) -> Data {
         // One price source for every total: the catalog's price table (Catalog.priceTable), as the
         // product screen and CSV use. Callers without a catalog fall back to the prices saved on the
         // lines, so totals can differ from the app until they pass `prices`.
@@ -102,6 +104,18 @@ enum FloorPlanPDF {
                                            qty: here.reduce(0) { $0 + $1.qty }, subtotal: subtotal(here)))
                 seen.append(key)
             }
+            // Spots added by hand (RoomPlan missed them): sized as taped, else placeholders.
+            func addedSize(_ a: AddedSpot) -> SIMD3<Float> {
+                SIMD3(measured.confirmed["\(a.key)|width"] ?? a.width, measured.confirmed["\(a.key)|height"] ?? a.height,
+                      measured.confirmed["\(a.key)|depth"] ?? a.depth)
+            }
+            for a in added {
+                let here: [ProductLine] = products.filter { $0.location == a.key }
+                let d = addedSize(a)
+                summary.append(SpotSummary(label: a.name, size: "\(units.ftIn(d.x)) × \(units.ftIn(d.z)) × \(units.ftIn(d.y))",
+                                           qty: here.reduce(0) { $0 + $1.qty }, subtotal: subtotal(here)))
+                seen.append(a.key)
+            }
             var others: [String] = []
             for l in products where !seen.contains(l.location) && !others.contains(l.location) { others.append(l.location) }
             for loc in others {
@@ -110,7 +124,7 @@ enum FloorPlanPDF {
                                            qty: here.reduce(0) { $0 + $1.qty }, subtotal: subtotal(here)))
             }
             drawSummary(plan, units: units, name: name, date: date, room: room, rows: summary,
-                        spotCount: spotIndexes.count, products: products, prices: table, photoCount: photos.count,
+                        spotCount: spotIndexes.count + added.count, products: products, prices: table, photoCount: photos.count,
                         page: page, pdf: pdf, pager: pager)
             for i in spotIndexes {
                 let o = room.objects[i]
@@ -120,6 +134,11 @@ enum FloorPlanPDF {
                 drawSpot(key: key, label: shown(key, names), size: o.dimensions, front: front, products: here,
                          photos: photosOf(.item(i)), units: units, name: name, measured: measured, page: page,
                          pdf: pdf, pager: pager, link: Link.spot(i))
+            }
+            for a in added {
+                drawSpot(key: a.key, label: a.name, size: addedSize(a), front: fronts.first { $0.0.object == a.object },
+                         products: products.filter { $0.location == a.key }, photos: [], units: units, name: name,
+                         measured: measured, page: page, pdf: pdf, pager: pager)
             }
             for (e, url) in elevations.sorted(by: { $0.0.wall < $1.0.wall }) where e.wall < room.walls.count {
                 let key = "Wall W\(e.wall + 1)"

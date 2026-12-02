@@ -44,11 +44,17 @@ struct StorageFront: Codable, Hashable {
 
 extension WallElevations {
     /// Front images and shelves for every storage unit, saved as storage.json beside the elevations.
-    static func renderStorageFronts(_ room: CapturedRoom, views: [View], occluders: Occluders, to dir: URL) {
+    static func renderStorageFronts(_ room: CapturedRoom, views: [View], occluders: Occluders, to dir: URL,
+                                    added: [AddedSpot] = []) {
         var made: [StorageFront] = []
         for (i, o) in room.objects.enumerated() where o.category == .storage {
             autoreleasepool {
                 if let f = renderFront(i, o, views: views, occluders: occluders, to: dir) { made.append(f) }
+            }
+        }
+        for spot in added {
+            autoreleasepool {
+                if let f = renderFront(spot, views: views, occluders: occluders, to: dir) { made.append(f) }
             }
         }
         if let data = try? JSONEncoder().encode(made) {
@@ -65,9 +71,21 @@ extension WallElevations {
     private static func renderFront(_ index: Int, _ o: CapturedRoom.Object, views: [View], occluders: Occluders,
                                     to dir: URL) -> StorageFront? {
         let t = o.transform
-        let c = simd_make_float3(t.columns.3)
-        let x = simd_normalize(simd_make_float3(t.columns.0)), z = simd_normalize(simd_make_float3(t.columns.2))
-        let width = o.dimensions.x, height = o.dimensions.y, depth = o.dimensions.z
+        return renderFront(index, c: simd_make_float3(t.columns.3), x: simd_normalize(simd_make_float3(t.columns.0)),
+                           z: simd_normalize(simd_make_float3(t.columns.2)), width: o.dimensions.x, height: o.dimensions.y,
+                           depth: o.dimensions.z, views: views, occluders: occluders, to: dir)
+    }
+
+    /// A spot added by hand, as a box standing behind its front.
+    static func renderFront(_ spot: AddedSpot, views: [View], occluders: Occluders, to dir: URL) -> StorageFront? {
+        renderFront(spot.object, c: spot.center, x: spot.along, z: spot.normalVector, width: spot.width, height: spot.height,
+                    depth: spot.depth, views: views, occluders: occluders, to: dir)
+    }
+
+    /// A box's front, from its middle `c`, its across and out axes `x` and `z`, and its size.
+    private static func renderFront(_ index: Int, c: SIMD3<Float>, x: SIMD3<Float>, z: SIMD3<Float>, width: Float,
+                                    height: Float, depth: Float, views: [View], occluders: Occluders,
+                                    to dir: URL) -> StorageFront? {
         guard width > 0.15, height > 0.15 else { return nil }
         // The front is the side the camera mostly was.
         var side: Float = 0

@@ -295,6 +295,7 @@ struct ScanScreen: View {
     @State private var confirmFinish3D = false
     @State private var viewing3D: SavedScan?
     @State private var tapeUnit: ScanSession.UnitCheck?
+    @State private var spotName = ""
     @State private var askNext = false
     @State private var askRename = false
     @State private var gray = true
@@ -365,6 +366,17 @@ struct ScanScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(item: $viewing3D) { scan in DollhouseView(scans: [scan]) }
+        .alert("What is it?", isPresented: Binding(get: { session.nameSpot != nil }, set: { if !$0 { session.nameSpot = nil } })) {
+            TextField("Shoe shelf", text: $spotName)
+            Button("Save") {
+                if let spot = session.nameSpot { session.renameAddedSpot(spot.id, to: spotName) }
+                spotName = ""
+                session.nameSpot = nil
+            }
+            Button("Later", role: .cancel) { spotName = ""; session.nameSpot = nil }
+        } message: {
+            Text("A name for the spot you added, as the report will call it.")
+        }
         .sheet(item: $tapeUnit) { unit in
             if let scan = session.savedScan { MeasurementsView(scan: scan, only: unit.object) }
         }
@@ -390,7 +402,7 @@ struct ScanScreen: View {
                     .foregroundStyle(.orange)
                     .multilineTextAlignment(.leading)
             }
-            if session.phase.isDone, !session.meshPassRunning, !session.checklist.isEmpty {
+            if session.phase.isDone, !session.meshPassRunning {
                 BeforeYouLeave(session: session) { tapeUnit = $0 }
             }
             if session.phase.isDone, !session.meshPassRunning, !session.previews.isEmpty {
@@ -487,8 +499,16 @@ struct ScanScreen: View {
                 Button {
                     session.recorder?.event("tap", ["button": "Skip spot"])
                     session.skipDetail()
-                } label: { Label("Skip", systemImage: "forward.end") }
+                } label: { Label(session.addingSpot ? "Cancel" : "Skip", systemImage: session.addingSpot ? "xmark" : "forward.end") }
                     .buttonStyle(.bordered)
+                if !session.addingSpot {
+                    // A unit RoomPlan missed ("Didn't catch the shelf on the right"): stand in front of it.
+                    Button {
+                        session.recorder?.event("tap", ["button": "Add spot"])
+                        session.startAddingSpot()
+                    } label: { Label("Add spot", systemImage: "plus") }
+                        .buttonStyle(.bordered)
+                }
                 Button {
                     session.recorder?.event("tap", ["button": "Done detailing"])
                     session.finishDetailing()
@@ -650,6 +670,8 @@ struct ScanScreen: View {
     private var title: String {
         switch session.phase {
         case .scanning: return session.meshPassRunning ? "Detailed 3D" : session.name
+        case .done where session.addingSpot:
+            return "Add a spot"
         case .done where session.detailing:
             let p = session.detailPosition
             return "\(session.detailCurrent?.label ?? "Detail")" + (p.count > 1 ? " (\(p.index) of \(p.count))" : "")
@@ -835,6 +857,10 @@ struct BeforeYouLeave: View {
         let unsure = session.checklist.filter { $0.unconfirmedShelves > 0 }
         VStack(alignment: .leading, spacing: 6) {
             Text("Spots to detail").font(.subheadline.weight(.semibold))
+            if session.checklist.isEmpty {
+                Text("The scan found no shelving or cabinets here.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !session.checklist.isEmpty {
             HStack(alignment: .top, spacing: 10) {
                 SpotsMap(walls: session.planWalls, entry: session.planEntry, units: session.checklist,
                          done: session.detailed)
@@ -865,6 +891,13 @@ struct BeforeYouLeave: View {
             }
                 }
             }
+            }
+            // A unit the scan missed: the camera comes up and it's placed where the person stands facing it.
+            Button {
+                session.recorder?.event("tap", ["button": "Add a spot it missed"])
+                session.startAddingSpot()
+            } label: { Label("Add a spot it missed", systemImage: "plus.circle") }
+                .font(.caption.weight(.semibold))
             if !unsure.isEmpty {
                 let names = unsure.map { $0.label.components(separatedBy: " (").first ?? $0.label }
                 Label("Confirm shelf heights with a tape: " + names.joined(separator: ", ")

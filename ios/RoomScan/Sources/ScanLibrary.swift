@@ -123,6 +123,16 @@ final class ScanLibrary: ObservableObject {
     /// closed, or on a later visit, relocalizes against it to put what it captures in place on the plan.
     func worldMapURL(_ s: SavedScan) -> URL { folder(s).appendingPathComponent("worldmap.arexperience") }
 
+    /// Spots RoomPlan missed, added by hand (spots.json in the scan's folder).
+    func addedSpots(for s: SavedScan) -> [AddedSpot] {
+        guard let data = try? Data(contentsOf: folder(s).appendingPathComponent("spots.json")) else { return [] }
+        return (try? decoder.decode([AddedSpot].self, from: data)) ?? []
+    }
+
+    func saveAddedSpots(_ spots: [AddedSpot], for s: SavedScan) {
+        try? encoder.encode(spots).write(to: folder(s).appendingPathComponent("spots.json"))
+    }
+
     func saveWorldMap(_ data: Data, toRoom: simd_float4x4, for s: SavedScan) {
         try? data.write(to: worldMapURL(s))
         let m = [toRoom.columns.0, toRoom.columns.1, toRoom.columns.2, toRoom.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
@@ -202,8 +212,17 @@ final class ScanLibrary: ObservableObject {
         guard !frames.isEmpty else { return }
         let dir = elevationsFolder(s)
         let meshFile = meshURL(s)
+        // Added spots at their taped size, when taped: their own sizes are placeholders.
+        let taped = measurements(for: s).confirmed
+        let added = addedSpots(for: s).map { a -> AddedSpot in
+            var a = a
+            a.width = taped["\(a.key)|width"] ?? a.width
+            a.height = taped["\(a.key)|height"] ?? a.height
+            a.depth = taped["\(a.key)|depth"] ?? a.depth
+            return a
+        }
         let made = await Task.detached(priority: .userInitiated) { () -> [Elevation] in
-            let made = WallElevations.render(room, frames: frames, to: dir, progress: progress)
+            let made = WallElevations.render(room, frames: frames, to: dir, progress: progress, added: added)
             // Rendering rewrites storage.json without the LiDAR's shelf check (addMesh runs it when the
             // detailed 3D is saved): with a mesh already saved, check the new shelf edges against it again,
             // or a rebuild (or elevations finishing after the detailed 3D) would lose the dashed doubts.
@@ -219,7 +238,7 @@ final class ScanLibrary: ObservableObject {
         try? FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),
                                 elevations: elevations(for: s), products: products(for: s), names: names(for: s),
                                 fronts: storageFronts(for: s), measured: measurements(for: s),
-                                prices: Catalog.storedPriceTable(), to: planURL(s))
+                                prices: Catalog.storedPriceTable(), added: added, to: planURL(s))
     }
 
     /// The scan's photos with their files, in the order they were taken.
@@ -239,7 +258,7 @@ final class ScanLibrary: ObservableObject {
             try FloorPlanPDF.write(room, name: s.name, date: s.date, photos: photos(for: s),
                                    elevations: elevations(for: s), products: products(for: s), names: names(for: s),
                                    fronts: storageFronts(for: s), measured: measurements(for: s),
-                                   prices: Catalog.storedPriceTable(), to: url)
+                                   prices: Catalog.storedPriceTable(), added: addedSpots(for: s), to: url)
         }
         return url
     }
