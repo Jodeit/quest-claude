@@ -37,6 +37,28 @@ final class RenderScan: XCTestCase {
                                   // FRAMES=F or M: only the quick pass's frames, or only the 3D pass's.
                                   frames: library.keyframes(for: scan).filter { env["FRAMES"].map($0.1.lastPathComponent.hasPrefix) ?? true },
                                   added: library.addedSpots(for: scan))
+        // UNITS=1: what the mesh says of each RoomPlan unit: stands on the floor or not, its boards (UnitsFromMesh).
+        if env["UNITS"] == "1", let mesh = part.mesh {
+            let (grounded, changed) = UnitsFromMesh.ground(try library.json(for: scan), mesh: mesh)
+            let fixed = try JSONDecoder().decode(CapturedRoom.self, from: grounded)
+            let floorY = fixed.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
+            let units = Units(imperial: true)
+            var info = "grounded: \(changed.map { $0 + 1 })\n"
+            for (i, o) in fixed.objects.enumerated() {
+                let b = UnitsFromMesh.box(o.transform, o.dimensions)
+                var cov: [Float: Float] = [:]
+                let tops = UnitsFromMesh.boards(b, mesh: mesh, coverage: &cov)
+                info += "  layers: " + cov.filter { $0.value >= 0.2 }.sorted { $0.key < $1.key }
+                    .map { String(format: "%.2f:%.0f%%", $0.key, $0.value * 100) }.joined(separator: " ") + "\n"
+                info += String(format: "object %d: w %.2f h %.2f d %.2f bottom %.2f, boards ", i + 1, o.dimensions.x, o.dimensions.y,
+                               o.dimensions.z, b.bottom - floorY) + tops.map { String(format: "%.2f", $0) }.joined(separator: " ")
+                let f = StorageFront(object: i, file: "", width: o.dimensions.x, height: o.dimensions.y, depth: o.dimensions.z,
+                                     flipped: false, shelves: tops.map { max(0, $0 - StorageFront.typicalShelf) })
+                info += "; openings " + f.openings().map(units.ftIn).joined(separator: ", ") + "\n"
+            }
+            try info.write(to: outURL.appendingPathComponent("units.txt"), atomically: true, encoding: .utf8)
+            return
+        }
         LiDARMesh.fillUnpainted = env["NOFILL"] != "1"
         let started = Date()
         let model = Dollhouse.build([part])

@@ -274,7 +274,7 @@ final class ScanSession: ObservableObject, Identifiable {
         }
         let known = Set(library.keyframes(for: saved).map { $0.0.file })
         let frames = controller.keyframes.filter { $0.0.file.hasPrefix("M") && !known.contains($0.0.file) }
-        library.addMesh(mesh, frames: frames, to: saved)
+        library.addMesh(mesh, frames: frames, fit: !controller.exactAlignment, to: saved)
         serverStatus = "Detailed 3D saved: \(mesh.triangleCount) triangles, \(frames.count) more frames."
         let current = library.scans.first { $0.id == saved.id } ?? saved
         checklist = buildChecklist(current)  // the mesh may have confirmed more shelf edges
@@ -300,11 +300,15 @@ final class ScanSession: ObservableObject, Identifiable {
     /// Units detailed in this session (object indices).
     @Published private(set) var detailed = Set<Int>()
     private var detailQueue: [UnitCheck] = []
+    /// Units skipped this round: passed over, not come back to (Skip went round the same three units
+    /// until the person gave up and tapped Done).
+    private var skipped = Set<Int>()
 
     /// Starts the round at `unit` (or the first not yet detailed) and goes on through the rest.
     func startDetailing(from unit: UnitCheck? = nil) {
         guard case .done = phase, !meshPassRunning, !checklist.isEmpty else { return }
         detailQueue = checklist
+        skipped = []
         if let saved = savedScan { controller.sizeSpots = library.addedSpots(for: saved) }
         guard controller.startMeshPass() else {
             serverStatus = "This device can't build a LiDAR mesh."
@@ -379,6 +383,7 @@ final class ScanSession: ObservableObject, Identifiable {
         if !detailing {
             guard case .done = phase, !meshPassRunning else { return }
             detailQueue = checklist
+            skipped = []
             if let saved = savedScan { controller.sizeSpots = library.addedSpots(for: saved) }
             guard controller.startMeshPass() else {
                 serverStatus = "This device can't build a LiDAR mesh."
@@ -412,7 +417,10 @@ final class ScanSession: ObservableObject, Identifiable {
     func addTracePoint() {
         guard addingSpot else { return }
         let ok = controller.addTracePoint()
-        recorder?.event("trace point", ["ok": ok])
+        var info: [String: Any] = ["ok": ok]
+        if !ok, let why = controller.traceProblem { info["why"] = why }
+        if let how = controller.lastHitBy { info["by"] = how }
+        recorder?.event("trace point", info)
     }
 
     func undoTracePoint() {
@@ -482,7 +490,9 @@ final class ScanSession: ObservableObject, Identifiable {
     func nextDetail() {
         guard detailing, let current = detailCurrent,
               let i = detailQueue.firstIndex(where: { $0.object == current.object }) else { return }
-        let rest = detailQueue.indices.filter { $0 != i && !detailed.contains(detailQueue[$0].object) }
+        let rest = detailQueue.indices.filter {
+            $0 != i && !detailed.contains(detailQueue[$0].object) && !skipped.contains(detailQueue[$0].object)
+        }
         if let next = rest.first(where: { $0 > i }) ?? rest.first {
             detail(at: next)
         } else {
@@ -500,7 +510,10 @@ final class ScanSession: ObservableObject, Identifiable {
             if let i = detailQueue.firstIndex(where: { !detailed.contains($0.object) }) { detail(at: i) } else { finishDetailing() }
             return
         }
-        if let u = detailCurrent { recorder?.event("detail skipped", ["unit": u.target.label]) }
+        if let u = detailCurrent {
+            skipped.insert(u.object)
+            recorder?.event("detail skipped", ["unit": u.target.label])
+        }
         nextDetail()
     }
 
@@ -743,11 +756,24 @@ final class ScanSession: ObservableObject, Identifiable {
         }
     }
 
-    private func saveAndSend(_ room: CapturedRoom) async {
+    private func saveAndSend(_ scanned: CapturedRoom) async {
+        var room = scanned
         let body: Data
         var saved: SavedScan
         do {
-            body = try await Task.detached(priority: .userInitiated) { try JSONEncoder().encode(room) }.value
+            var data = try await Task.detached(priority: .userInitiated) { try JSONEncoder().encode(scanned) }.value
+            // Units RoomPlan left floating that the mesh shows standing on the floor are taken down to it,
+            // before anything reads the room (the same tall shelving came out floating in one scan and not
+            // the next). Only with the mesh in the room's own coordinates.
+            if controller.sharedMeshUsed, let mesh = controller.roomMesh {
+                let (grounded, changed) = await Task.detached(priority: .userInitiated) { UnitsFromMesh.ground(data, mesh: mesh) }.value
+                if !changed.isEmpty, let r = try? JSONDecoder().decode(CapturedRoom.self, from: grounded) {
+                    data = grounded
+                    room = r
+                    recorder?.event("grounded", ["units": changed.map { $0 + 1 }])
+                }
+            }
+            body = data
             saved = try library.save(room: room, json: body, name: name, homeID: homeID, photos: photos,
                                      frames: controller.keyframes)
         } catch {
@@ -766,7 +792,7 @@ final class ScanSession: ObservableObject, Identifiable {
         saved.roomPlanMeshTriangles = controller.meshTrianglesSeen
         saved.feedbackSession = recorder?.sessionID  // shown with the scan in the library
         library.update(saved)
-        if let mesh = controller.roomMesh { library.addMesh(mesh, to: saved) }
+        if let mesh = controller.roomMesh { library.addMesh(mesh, fit: !controller.sharedMeshUsed, to: saved) }
         saved = library.scans.first { $0.id == saved.id } ?? saved
         checklist = buildChecklist(saved)
         roomsSaved += 1

@@ -170,7 +170,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
         if simd_length(flat) > 1e-4 { lastLook = simd_normalize(flat) }
         if frame.timestamp - lastAimTime > 0.1 {  // the rubber band to the crosshair, ten times a second
             lastAimTime = frame.timestamp
-            aim = hit(frame).map { simd_make_float3(jump * $0.worldTransform.columns.3) }
+            aim = hit(frame).map { simd_make_float3(jump * SIMD4($0, 1)) }
             syncTrace()
         }
         // A failed point's reason stays up a few seconds (it was replaced at once, so nothing said why).
@@ -190,14 +190,54 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     }
     static let firstMarkText = "Aim the crosshair at one end of the shelf's front edge and tap Add point (for a cupboard: its top corner)."
     private var markProblem: (text: String, until: TimeInterval)?
+    /// Why the last point wasn't taken, and how the last hit was found ("raycast" or "depth"): logged.
+    private(set) var traceProblem: String?
+    private(set) var lastHitBy: String?
     private func problem(_ text: String, _ frame: ARFrame) -> Bool {
         markProblem = (text, frame.timestamp + 3)
+        traceProblem = text
         return false
     }
 
-    private func hit(_ frame: ARFrame) -> ARRaycastResult? {
+    /// Where the crosshair meets a surface, in the session's coordinates: ARKit's raycast, else the LiDAR's
+    /// depth at the middle of the frame. Kneeling close to a low shelf, the raycast found nothing five
+    /// times in a row (it wants a plane it can estimate; the box fronts there were too close and small).
+    private func hit(_ frame: ARFrame) -> SIMD3<Float>? {
         let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
-        return arSession.raycast(query).first
+        if let r = arSession.raycast(query).first {
+            lastHitBy = "raycast"
+            return simd_make_float3(r.worldTransform.columns.3)
+        }
+        guard let d = Self.centreDepth(frame) else { lastHitBy = nil; return nil }
+        lastHitBy = "depth"
+        // The depth is along the camera's axis; the screen's middle is the image's (the view crops it evenly).
+        return simd_make_float3(frame.camera.transform * SIMD4(0, 0, -d, 1))
+    }
+
+    /// The LiDAR's depth at the frame's middle: the median of a 5 × 5 patch, where its confidence is good.
+    private static func centreDepth(_ frame: ARFrame) -> Float? {
+        guard let scene = frame.smoothedSceneDepth ?? frame.sceneDepth else { return nil }
+        let map = scene.depthMap
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map), row = CVPixelBufferGetBytesPerRow(map)
+        var conf: (UnsafeMutableRawPointer, Int)?
+        if let c = scene.confidenceMap {
+            CVPixelBufferLockBaseAddress(c, .readOnly)
+            if let b = CVPixelBufferGetBaseAddress(c) { conf = (b, CVPixelBufferGetBytesPerRow(c)) }
+        }
+        defer { if let c = scene.confidenceMap { CVPixelBufferUnlockBaseAddress(c, .readOnly) } }
+        var values: [Float] = []
+        for y in (h / 2 - 2)...(h / 2 + 2) {
+            for x in (w / 2 - 2)...(w / 2 + 2) {
+                if let (cb, crow) = conf, cb.load(fromByteOffset: y * crow + x, as: UInt8.self) < 1 { continue }
+                let v = base.load(fromByteOffset: y * row + x * 4, as: Float32.self)
+                if v.isFinite, v > 0.1, v < 5 { values.append(v) }
+            }
+        }
+        guard values.count >= 5 else { return nil }
+        return values.sorted()[values.count / 2]
     }
 
     /// The crosshair's point now, added to the trace. False, with the reason shown, if it didn't take.
@@ -205,18 +245,21 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     func addTracePoint() -> Bool {
         guard placingSpot, !tracing, let frame = arSession.currentFrame, let jump = meshJump else { return false }
         guard let h = hit(frame) else {
-            return problem("Couldn't find a surface there. Aim right at the edge and tap Add point again.", frame)
+            return problem("Couldn't find a surface there. Hold the phone 30 cm or more from it, aim right at the edge "
+                           + "and tap Add point again. If boxes hide the edge, trace along their fronts instead.", frame)
         }
-        let p = simd_make_float3(jump * h.worldTransform.columns.3)
+        let p = simd_make_float3(jump * SIMD4(h, 1))
         let cam = simd_make_float3((jump * frame.camera.transform).columns.3)
-        guard simd_distance(p, cam) > 0.2, simd_distance(p, cam) < 4 else {
-            return problem("That's too close or too far: stand a metre or two back and tap Add point again.", frame)
+        // Close up is fine (kneeling at a low shelf behind boxes): the LiDAR reads from about 15 cm.
+        guard simd_distance(p, cam) > 0.12, simd_distance(p, cam) < 4 else {
+            return problem("That's too close or too far: hold the phone 30 cm to 2 m from it and tap Add point again.", frame)
         }
         if let last = trace.last, simd_distance(SIMD2(p.x, p.z), SIMD2(last.p.x, last.p.z)) < 0.12,
            abs(p.y - last.p.y) < 0.25 {
             return problem("That's where the last point is: move along the edge first.", frame)
         }
         markProblem = nil
+        traceProblem = nil
         trace.append((p, cam))
         syncTrace()
         return true
@@ -442,6 +485,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             meshJump = sessionToRoom
             fitsLeft = 0
             fitChecked = false
+            exactAlignment = true
             onAligned?("shared", 0, 0)
         } else if meshPaused, let config = arSession.configuration {
             // The last round's session, paused: the same configuration again keeps its origin and the
@@ -459,6 +503,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             config.sceneReconstruction = .mesh
             config.initialWorldMap = map
             relocalizeTo = saved.toRoom
+            exactAlignment = true
             switchTime = ProcessInfo.processInfo.systemUptime
             switchMarker = nil
             preSwitchPose = nil
@@ -470,6 +515,7 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             let config = ARWorldTrackingConfiguration()
             config.sceneReconstruction = .mesh
             relocalizeTo = nil
+            exactAlignment = false
             preSwitchPose = arSession.currentFrame.map { sessionToRoom * $0.camera.transform }
             // A marker left where the phone is: ARKit keeps anchors where they are in the room, so where it
             // has the marker after the switch gives the switch's move exactly. (From the phone's pose either
@@ -926,7 +972,12 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     // MARK: RoomCaptureSessionDelegate
 
     /// The room's scan is meshing too (RoomPlan's configuration, with ARKit's mesh reconstruction added).
-    private var sharedMesh = false
+    private(set) var sharedMesh = false
+    /// The room's scan meshed in its own coordinates: its mesh needs no fit (see ScanLibrary.addMesh).
+    var sharedMeshUsed: Bool { sharedMesh }
+    /// This round's mesh is in the room's coordinates exactly (shared session, or relocalized on the world
+    /// map), so it isn't fitted to the walls when saved.
+    private(set) var exactAlignment = false
     private var sharedTried = false
     private var sharedSince: TimeInterval = 0
     /// What RoomPlan ran on the session, and whether meshing was added: logged to see it work.

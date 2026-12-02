@@ -170,14 +170,19 @@ final class ScanLibrary: ObservableObject {
 
     /// Keeps a LiDAR mesh with the scan, and any frames taken for it (the photo-real pass), first
     /// fitting it onto the room's walls and floor and moving the frames the same way.
-    func addMesh(_ mesh: LiDARMesh, frames: [(Keyframe, Data)] = [], to s: SavedScan) {
+    /// `fit`: fit the mesh onto RoomPlan's walls first. Not when the session shared the room's coordinates
+    /// (the mesh built during the room's scan, or relocalized on its world map): there it's exact, and in a
+    /// closet the fit was pulled 20-30 cm off by the shelves and boxes.
+    func addMesh(_ mesh: LiDARMesh, frames: [(Keyframe, Data)] = [], fit: Bool = true, to s: SavedScan) {
         var mesh = mesh
         var frames = frames
         if let data = try? json(for: s), let room = try? JSONDecoder().decode(CapturedRoom.self, from: data) {
-            let fix = mesh.fit(to: room)
-            // Shelf edges found in the photos, checked against the mesh before walls are flattened.
+            let fix = fit ? mesh.fit(to: room) : matrix_identity_float4x4
+            // Shelf edges found in the photos, checked against the mesh before walls are flattened; units
+            // whose photos found none get the mesh's boards.
             let fronts = storageFronts(for: s).map { $0.0 }
-            if !fronts.isEmpty, let data = try? encoder.encode(mesh.confirmShelves(fronts, room: room)) {
+            if !fronts.isEmpty, let data = try? encoder.encode(
+                UnitsFromMesh.fillShelves(mesh.confirmShelves(fronts, room: room), room: room, mesh: mesh, added: addedSpots(for: s))) {
                 try? data.write(to: elevationsFolder(s).appendingPathComponent("storage.json"))
             }
             mesh.snapToWalls(room)
@@ -256,7 +261,8 @@ final class ScanLibrary: ObservableObject {
             // or a rebuild (or elevations finishing after the detailed 3D) would lose the dashed doubts.
             if let mesh = LiDARMesh.read(from: meshFile) {
                 let fronts = WallElevations.loadStorageFronts(from: dir).map { $0.0 }
-                if !fronts.isEmpty, let data = try? JSONEncoder().encode(mesh.confirmShelves(fronts, room: room)) {
+                if !fronts.isEmpty, let data = try? JSONEncoder().encode(
+                    UnitsFromMesh.fillShelves(mesh.confirmShelves(fronts, room: room), room: room, mesh: mesh, added: added)) {
                     try? data.write(to: dir.appendingPathComponent("storage.json"))
                 }
             }
