@@ -164,6 +164,9 @@ final class ScanSession: ObservableObject, Identifiable {
                                                                              "degrees": (turned * 180 / .pi * 10).rounded() / 10])
             }
         }
+        controller.onSharedSession = { [weak self] info in
+            Task { @MainActor in self?.recorder?.event("shared session", info) }
+        }
         controller.onAligned = { [weak self] method, apart, turned in
             Task { @MainActor in
                 self?.recorder?.event("aligned", ["method": method, "apart": (apart * 100).rounded() / 100,

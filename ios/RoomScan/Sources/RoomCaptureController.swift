@@ -301,7 +301,9 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        captureView = RoomCaptureView(frame: view.bounds)
+        // RoomPlan on a session of our own (iOS 17; its bugs with one were fixed in iOS 18), so the LiDAR
+        // mesh can build during the room's scan, in the room's coordinates (see meshDuringScan).
+        captureView = RoomCaptureView(frame: view.bounds, arSession: ARSession())
         captureView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         captureView.delegate = self
         captureView.captureSession.delegate = self
@@ -400,7 +402,14 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     /// the device can't reconstruct a mesh.
     func startMeshPass() -> Bool {
         guard !running, !meshPass, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else { return false }
-        if meshPaused, let config = arSession.configuration {
+        if !meshPaused, sharedMesh, (arSession.configuration as? ARWorldTrackingConfiguration)?.sceneReconstruction == .mesh {
+            // The room's scan was meshing all along, on this session, in the room's coordinates: nothing to
+            // switch, and the mesh so far is there already. A fit of the mesh to the walls checks it.
+            meshJump = sessionToRoom
+            fitsLeft = 0
+            fitChecked = false
+            onAligned?("shared", 0, 0)
+        } else if meshPaused, let config = arSession.configuration {
             // The last round's session, paused: the same configuration again keeps its origin and the
             // mesh built so far (turning meshing off between rounds threw the mesh away, so each round
             // started bare: "didn't seem to show the mesh", and every switch re-measured the room's place).
@@ -789,7 +798,11 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
             onRealign?(moved, turned, true)
         } else if !fitChecked {
             fitChecked = true
-            onRealign?(moved, turned, false)
+            // A check over most of the room that's far out says the room's coordinates and the session's
+            // differ after all: taken once (a cluttered room's fit wanders 10-20 cm, not more).
+            let apply = moved > 0.25 || turned > 0.09
+            if apply, moved < 0.8, turned < 0.26 { meshJump = fix * jump }
+            onRealign?(moved, turned, apply)
         }
     }
 
@@ -851,6 +864,38 @@ final class RoomCaptureController: UIViewController, RoomCaptureViewDelegate, Ro
     }
 
     // MARK: RoomCaptureSessionDelegate
+
+    /// The room's scan is meshing too (RoomPlan's configuration, with ARKit's mesh reconstruction added).
+    private var sharedMesh = false
+    /// What RoomPlan ran on the session, and whether meshing was added: logged to see it work.
+    var onSharedSession: (([String: Any]) -> Void)?
+
+    func captureSession(_ session: RoomCaptureSession, didStartWith configuration: RoomCaptureSession.Configuration) {
+        DispatchQueue.main.async { self.meshDuringScan() }
+    }
+
+    /// Adds mesh reconstruction to the configuration RoomPlan runs, keeping the rest as it set it: the mesh
+    /// then builds while the room is scanned, so the detail pass needs no switch of configuration (each
+    /// switch moved ARKit's origin, which the alignment then had to measure).
+    private func meshDuringScan() {
+        sharedMesh = false
+        guard running else { return }
+        let config = arSession.configuration
+        var info: [String: Any] = ["config": config.map { String(describing: type(of: $0)) } ?? "none"]
+        if let world = config as? ARWorldTrackingConfiguration, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh),
+           let copy = world.copy() as? ARWorldTrackingConfiguration {
+            info["meshing"] = world.sceneReconstruction == .mesh ? "already" : "added"
+            info["depth"] = world.frameSemantics.contains(.sceneDepth)
+            if world.sceneReconstruction != .mesh {
+                copy.sceneReconstruction = .mesh
+                arSession.run(copy)
+            }
+            sharedMesh = true
+        } else {
+            info["meshing"] = "unavailable"
+        }
+        onSharedSession?(info)
+    }
 
     func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
         DispatchQueue.main.async {
